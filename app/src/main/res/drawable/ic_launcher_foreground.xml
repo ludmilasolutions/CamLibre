@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- CamLibre Original Optical Aperture Shield Isotype (safe zone 66x66 centered at 54,54) -->
+    <!-- Outer open aperture C-arc (Freedom + Openness) -->
+    <path
+        android:strokeColor="#438CFF"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round"
+        android:fillColor="@android:color/transparent"
+        android:pathData="M71.5,39.5 A23,23 0 1,0 71.5,68.5" />
+    <!-- Precision optical focus ring (Control + Security) -->
+    <path
+        android:strokeColor="#F4F7FB"
+        android:strokeWidth="3.5"
+        android:fillColor="@android:color/transparent"
+        android:pathData="M54,42 A12,12 0 1,1 53.99,42 Z" />
+    <!-- Active local lens core (Cyan technology accent) -->
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M54,49.5 A4.5,4.5 0 1,1 53.99,49.5 Z" />
+    <!-- Local LAN privacy signal dot -->
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M75,54 A3.5,3.5 0 1,1 74.99,54 Z" />
+</vector>

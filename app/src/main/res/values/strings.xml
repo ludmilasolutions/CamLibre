@@ -1,8 +1,292 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CamLibre</string>
-    <string name="app_tagline">Visor Universal de Cámaras Wi-Fi • Sin Publicidad</string>
-    <string name="btn_scan">Escanear Wi-Fi</string>
-    <string name="btn_add">+ Agregar</string>
-    <string name="btn_ceshi">Activar RTSP (V380)</string>
+    <string name="brand_tagline">Local, private camera monitoring</string>
+
+    <!-- Main 3-tab Navigation (Fase D) -->
+    <string name="nav_cameras">Cameras</string>
+    <string name="nav_recordings">Recordings</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- My Cameras Screen (Fase E) -->
+    <string name="cameras_title">My Cameras</string>
+    <string name="action_add_camera">Add camera</string>
+    <string name="action_search_cameras">Search cameras</string>
+    <string name="action_toggle_view">Switch card or compact view</string>
+    <string name="action_sort">Sort</string>
+    <string name="search_hint">Search by name or location…</string>
+    <string name="filter_all_locations">All</string>
+    <string name="filter_favorites">Favorites</string>
+    <string name="location_home">Home</string>
+    <string name="location_shop">Shop</string>
+    <string name="location_office">Office</string>
+    <string name="location_warehouse">Warehouse</string>
+    <string name="location_outdoor">Outdoor</string>
+    <string name="location_other">Other</string>
+
+    <string name="sort_favorites_first">Favorites first</string>
+    <string name="sort_name_asc">Name (A–Z)</string>
+    <string name="sort_location">Location</string>
+
+    <plurals name="cameras_count_summary">
+        <item quantity="one">%d camera configured</item>
+        <item quantity="other">%d cameras configured</item>
+    </plurals>
+    <plurals name="recordings_count_summary">
+        <item quantity="one">%d local file</item>
+        <item quantity="other">%d local files</item>
+    </plurals>
+    <plurals name="devices_found_summary">
+        <item quantity="one">%d device found on local network</item>
+        <item quantity="other">%d devices found on local network</item>
+    </plurals>
+
+    <!-- Camera Card & Statuses -->
+    <string name="status_connected">Connected</string>
+    <string name="status_disconnected">Offline</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_reconnecting">Reconnecting…</string>
+    <string name="status_unverified">Not verified</string>
+    <string name="status_auth_error">Authentication error</string>
+    <string name="status_incompatible">Incompatible</string>
+    <string name="status_recording">Recording</string>
+    <string name="status_live">LIVE</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_buffering">Buffering…</string>
+    <string name="preview_last_available">Last available preview</string>
+    <string name="preview_disabled_privacy">Previews hidden for privacy</string>
+    <string name="preview_none_yet">No preview captured yet</string>
+    <string name="card_action_open">Open live view</string>
+    <string name="card_action_favorite">Toggle favorite</string>
+    <string name="card_action_menu">Camera options</string>
+    <string name="menu_rename">Rename</string>
+    <string name="menu_edit">Edit settings</string>
+    <string name="menu_refresh_preview">Refresh snapshot</string>
+    <string name="menu_toggle_favorite">Toggle favorite</string>
+    <string name="menu_delete">Delete camera</string>
+    <string name="confirm_delete_camera_title">Delete camera?</string>
+    <string name="confirm_delete_camera_msg">Remove \"%1$s\" and its saved credentials from this device? Local recordings will not be deleted.</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_close">Close</string>
+    <string name="action_retry">Try again</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_back">Back</string>
+    <string name="action_open_now">Open camera</string>
+
+    <!-- Empty & Error States (Fase K) -->
+    <string name="empty_cameras_title">Welcome to CamLibre</string>
+    <string name="empty_cameras_body">Keep full local control of your own IP and Wi-Fi cameras. Zero ads, zero trackers, and AES-256 encrypted credentials on this device.</string>
+    <string name="empty_cameras_cta">Add your first camera</string>
+    <string name="empty_search_title">No matching cameras</string>
+    <string name="empty_search_body">Try clearing your search or choosing another location filter.</string>
+    <string name="empty_no_wifi_title">No local Wi-Fi detected</string>
+    <string name="empty_no_wifi_body">Connect your phone to the same local Wi-Fi network as your camera to discover or view local streams.</string>
+    <string name="security_notice_title">Security notice</string>
+
+    <!-- Smart Onboarding 2.0 (6 Steps — Fase F) -->
+    <string name="onboarding_title">Add camera</string>
+    <string name="onboarding_step_indicator">Step %1$d of 6</string>
+    <string name="onboarding_step1_title">How would you like to add your camera?</string>
+    <string name="onboarding_step1_sub">Automatic Wi-Fi discovery is recommended for most local cameras.</string>
+    <string name="onboarding_opt_wifi_title">Search cameras on my Wi-Fi</string>
+    <string name="onboarding_opt_wifi_sub">Recommended • ONVIF &amp; local LAN discovery</string>
+    <string name="onboarding_opt_ip_title">Add by IP address</string>
+    <string name="onboarding_opt_ip_sub">Auto-detect ONVIF or V380 on a known local IP</string>
+    <string name="onboarding_opt_onvif_title">Add via ONVIF</string>
+    <string name="onboarding_opt_onvif_sub">Standard IP cameras (Tapo, Hikvision, Dahua, Reolink…)</string>
+    <string name="onboarding_opt_rtsp_title">Add via RTSP / RTSPS</string>
+    <string name="onboarding_opt_rtsp_sub">Direct stream URL with optional TLS encryption</string>
+    <string name="onboarding_opt_v380_title">Add V380 / V380 Pro camera</string>
+    <string name="onboarding_opt_v380_sub">Local LAN port 8800 (compatible unencrypted firmware)</string>
+    <string name="onboarding_opt_mjpeg_title">Add HTTP / MJPEG camera</string>
+    <string name="onboarding_opt_mjpeg_sub">ESP32-CAM and standard HTTP/HTTPS MJPEG streams</string>
+
+    <string name="onboarding_step2_title">Searching local Wi-Fi</string>
+    <string name="onboarding_step2_confirm_msg">CamLibre only scans your authorized private Wi-Fi subnet (%1$s). It never scans the Internet or tries automatic passwords.</string>
+    <string name="onboarding_step2_scanning">Discovering devices on your local network…</string>
+    <string name="onboarding_step2_empty">No cameras responded automatically. You can still configure your camera by IP or manual URL.</string>
+    <string name="onboarding_step2_use_manual">Configure manually</string>
+    <string name="onboarding_step2_select">Select</string>
+    <string name="onboarding_step2_cancel_scan">Cancel search</string>
+
+    <string name="onboarding_step3_title">Connection &amp; credentials</string>
+    <string name="onboarding_step3_why">Credentials are requested only to authenticate directly with your own camera on your local network. They are encrypted using Android Keystore (AES-256-GCM) and never leave your phone.</string>
+    <string name="field_ip">Local IP address (e.g. 192.168.1.50)</string>
+    <string name="field_port">Port</string>
+    <string name="field_device_id">Device ID (V380 numeric ID)</string>
+    <string name="field_stream_url">Stream or ONVIF URL</string>
+    <string name="field_username">Username</string>
+    <string name="field_password">Password</string>
+    <string name="action_show_password">Show password</string>
+    <string name="action_hide_password">Hide password</string>
+    <string name="action_test_connection">Test connection</string>
+    <string name="action_skip_test_advanced">Save without testing (advanced)</string>
+
+    <string name="onboarding_step4_title">Verifying camera connection</string>
+    <string name="stage_connecting">Connecting to device</string>
+    <string name="stage_authenticating">Authenticating credentials</string>
+    <string name="stage_capabilities">Checking real capabilities</string>
+    <string name="stage_stream">Verifying video stream</string>
+    <string name="stage_preview">Preparing preview</string>
+    <string name="onboarding_test_ok">Connection verified! Real device capabilities were detected.</string>
+    <string name="onboarding_test_failed_hint">Check the message below. You can adjust credentials or settings and try again.</string>
+
+    <string name="onboarding_step5_title">Personalize your camera</string>
+    <string name="field_camera_name">Camera name</string>
+    <string name="field_location">Location</string>
+    <string name="field_favorite">Pin as favorite</string>
+    <string name="field_default_quality">Default quality</string>
+    <string name="quality_hd">High (HD / Main stream)</string>
+    <string name="quality_sd">Standard (SD / Sub stream)</string>
+
+    <string name="onboarding_step6_title">Camera ready</string>
+    <string name="onboarding_step6_saved">\"%1$s\" was saved securely with AES-256-GCM encryption on this device.</string>
+    <string name="onboarding_step6_caps">Verified capabilities: %1$s</string>
+    <string name="onboarding_step6_unverified">Saved without live verification. Capabilities will be checked when you open the camera.</string>
+
+    <!-- Professional Live Player & PTZ Control Center (Fases G & H) -->
+    <string name="player_toggle_hud">Show or hide video controls</string>
+    <string name="player_play_pause">Play or pause</string>
+    <string name="player_audio_on">Mute audio</string>
+    <string name="player_audio_off">Unmute audio</string>
+    <string name="player_snapshot">Take photo</string>
+    <string name="player_record_start">Start recording</string>
+    <string name="player_record_stop">Stop recording</string>
+    <string name="player_quality">Switch stream quality</string>
+    <string name="player_fullscreen">Toggle fullscreen</string>
+    <string name="player_ptz">PTZ controls</string>
+    <string name="player_light">Light control</string>
+    <string name="player_diagnostics">Session diagnostics</string>
+    <string name="player_camera_settings">Camera settings</string>
+    <string name="player_digital_zoom_badge">Digital %1$.1fx</string>
+    <string name="player_digital_zoom_reset">Reset zoom</string>
+    <string name="player_recording_video_only">Recording started (video only, no audio)</string>
+    <string name="player_recording_saved">MP4 video saved to Movies/CamLibre (video only)</string>
+    <string name="player_recording_failed">Recording could not be completed</string>
+    <string name="player_photo_saved">Photo saved to Pictures/CamLibre</string>
+    <string name="player_photo_failed">Could not save photo</string>
+    <string name="player_paused_overlay">Playback paused</string>
+    <string name="player_storage_low">Not enough free storage space to record.</string>
+
+    <string name="ptz_title">PTZ Control</string>
+    <string name="ptz_up">Move camera up</string>
+    <string name="ptz_down">Move camera down</string>
+    <string name="ptz_left">Move camera left</string>
+    <string name="ptz_right">Move camera right</string>
+    <string name="ptz_stop">Stop camera movement</string>
+    <string name="ptz_optical_zoom_in">Optical zoom in</string>
+    <string name="ptz_optical_zoom_out">Optical zoom out</string>
+    <string name="ptz_presets">Presets</string>
+    <string name="ptz_no_presets">This camera did not report any PTZ presets.</string>
+    <string name="ptz_speed">Speed</string>
+    <string name="ptz_speed_slow">Slow</string>
+    <string name="ptz_speed_normal">Normal</string>
+    <string name="ptz_speed_fast">Fast</string>
+    <string name="light_auto">Light: Auto</string>
+    <string name="light_on">Light: On</string>
+    <string name="light_off">Light: Off</string>
+
+    <!-- Recordings & Captures Screen (Fase I) -->
+    <string name="recordings_title">Recordings &amp; Photos</string>
+    <string name="filter_all_media">All</string>
+    <string name="filter_videos">Videos</string>
+    <string name="filter_photos">Photos</string>
+    <string name="sort_newest">Newest first</string>
+    <string name="sort_oldest">Oldest first</string>
+    <string name="empty_recordings_title">No local captures yet</string>
+    <string name="empty_recordings_body">Photos and MP4 recordings you capture from your cameras are stored privately on this device and will appear here.</string>
+    <string name="media_action_open">Open</string>
+    <string name="media_action_share">Share</string>
+    <string name="media_action_details">Details</string>
+    <string name="media_action_delete">Delete</string>
+    <string name="confirm_delete_media_title">Delete local file?</string>
+    <string name="confirm_delete_media_msg">Permanently delete \"%1$s\" created by CamLibre? This cannot be undone.</string>
+    <string name="media_deleted">File deleted</string>
+    <string name="media_delete_failed">Could not delete file</string>
+    <string name="media_open_no_app">No app found on this device to open this file.</string>
+    <string name="media_details_template">File: %1$s\nType: %2$s\nCamera: %3$s\nDate: %4$s\nSize: %5$s\nDuration: %6$s</string>
+    <string name="media_type_video">MP4 Video</string>
+    <string name="media_type_photo">JPEG Photo</string>
+    <string name="media_camera_unknown">Not specified</string>
+    <string name="media_duration_na">N/A</string>
+
+    <!-- Settings Center (Fase J) -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_theme">Theme</string>
+    <string name="theme_system">Follow system</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Light</string>
+    <string name="settings_camera_view">Camera layout</string>
+    <string name="view_cards">Cards with previews</string>
+    <string name="view_compact">Compact list</string>
+    <string name="settings_reduced_motion">Reduce animations</string>
+    <string name="settings_reduced_motion_sub">Minimize UI transitions and motion</string>
+
+    <string name="settings_section_playback">Playback</string>
+    <string name="settings_default_quality">Default video quality</string>
+    <string name="settings_initial_audio">Start with audio muted</string>
+    <string name="settings_initial_audio_sub">Recommended to avoid sudden sound</string>
+    <string name="settings_fullscreen_auto">Fullscreen in landscape</string>
+    <string name="settings_keep_screen_on">Keep screen awake during live view</string>
+    <string name="settings_auto_reconnect">Safe auto-reconnect</string>
+    <string name="settings_auto_reconnect_sub">Exponential backoff on network drops (never on wrong password)</string>
+
+    <string name="settings_section_storage">Storage</string>
+    <string name="settings_storage_location">Storage folders</string>
+    <string name="settings_storage_location_sub">Movies/CamLibre &amp; Pictures/CamLibre (MediaStore)</string>
+    <string name="settings_storage_usage">Space used by CamLibre</string>
+    <string name="settings_storage_free">Device free space</string>
+    <string name="settings_clear_cache">Clear temporary &amp; preview cache</string>
+    <string name="settings_clear_cache_sub">Does not delete your recordings or photos</string>
+    <string name="cache_cleared">Cleared %1$s of temporary cache</string>
+
+    <string name="settings_section_privacy">Privacy &amp; Security</string>
+    <string name="settings_previews_enabled">Show saved camera previews</string>
+    <string name="settings_previews_enabled_sub">Turn off to hide thumbnails on the main screen</string>
+    <string name="settings_app_lock">App lock (device credentials / biometrics)</string>
+    <string name="settings_app_lock_sub">Require phone unlock before viewing cameras</string>
+    <string name="settings_app_lock_unavailable">Set up a screen lock on your phone first to enable app lock.</string>
+    <string name="settings_credentials_status">Credential protection</string>
+    <string name="settings_credentials_status_sub">Android Keystore AES-256-GCM • Cloud backups disabled</string>
+    <string name="settings_legacy_warning">Legacy protocol security info</string>
+    <string name="settings_legacy_warning_sub">Local-only policy &amp; unencrypted LAN protocol notice</string>
+    <string name="legacy_warning_body">CamLibre connects directly to your cameras on your local network with zero cloud servers.\n\n• Prefer RTSPS or ONVIF over HTTPS when supported by your camera.\n• Standard RTSP, ONVIF HTTP, HTTP/MJPEG, and V380 LAN port 8800 transmit data without TLS encryption. Use them only on your trusted private Wi-Fi.\n• CamLibre never attempts default passwords or bypasses manufacturer encryption.</string>
+
+    <string name="settings_section_diagnostics">Diagnostics &amp; Tools</string>
+    <string name="settings_compatibility">Supported camera families (21)</string>
+    <string name="settings_compatibility_sub">Transparent verification levels (Simulation vs Hardware)</string>
+    <string name="settings_protocols_status">Protocol engines status</string>
+    <string name="settings_protocols_status_sub">ONVIF 1.0 • RTSP/RTSPS 2.0 • V380 2.0 • HTTP/MJPEG 2.0</string>
+    <string name="settings_export_diag">Export sanitized diagnostic report</string>
+    <string name="settings_export_diag_sub">Excludes all passwords, tokens, and URL credentials</string>
+    <string name="settings_ceshi_tool">V380 microSD RTSP helper (ceshi.ini)</string>
+    <string name="settings_ceshi_tool_sub">Generate optional RTSP config file for supported V380 models</string>
+
+    <string name="settings_section_about">About CamLibre</string>
+    <string name="settings_version">Version</string>
+    <string name="settings_about_details">Privacy policy, licenses &amp; known limitations</string>
+    <string name="about_body">CamLibre %1$s (build %2$d)\n\n• 100%% Free (USD 0) • No ads • No trackers • No telemetry\n• Repository: https://github.com/ludmilasolutions/CamLibre\n• Native Android Java (API 26–35) with zero external third-party SDKs.\n\nKnown limitations:\n• Local MP4 recordings are video-only (no audio track yet).\n• Self-signed HTTPS/RTSPS certificates are rejected by default for security.\n• Cloud-only closed cameras (Xiaomi stock, YCC365, UBox, V720, encrypted V380 0x9c) are not supported.\n• Physical hardware certification is pending user validation (see HARDWARE-VALIDATION.md).</string>
+
+    <!-- App Lock Screen -->
+    <string name="lock_title">CamLibre is locked</string>
+    <string name="lock_subtitle">Unlock with your device screen lock or biometrics to access your cameras.</string>
+    <string name="lock_button">Unlock</string>
+
+    <!-- Diagnostics & Clipboard -->
+    <string name="diag_title">Local Diagnostics (Sanitized)</string>
+    <string name="diag_copy">Copy report</string>
+    <string name="diag_copied">Sanitized diagnostic copied to clipboard</string>
+    <string name="diag_share">Share report</string>
+
+    <!-- Error action guidance (Fase K) -->
+    <string name="err_guide_auth">Verify the device username and password in camera settings. Automatic retries are paused for safety.</string>
+    <string name="err_guide_offline">Check that the camera is powered on and connected to the same Wi-Fi network as your phone.</string>
+    <string name="err_guide_cert">The camera presented an untrusted TLS certificate. CamLibre blocked the connection to protect your credentials.</string>
+    <string name="err_guide_firmware">This firmware uses proprietary encryption. Enable official RTSP/ONVIF in the camera settings if supported.</string>
+    <string name="err_guide_rtsp">Enable RTSP or check the stream path in your camera settings.</string>
+    <string name="err_guide_onvif">Enable ONVIF and create a local ONVIF user in your camera settings.</string>
+    <string name="err_guide_generic">Check local network connectivity or inspect the sanitized diagnostic report.</string>
 </resources>

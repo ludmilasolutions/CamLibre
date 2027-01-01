@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.CamLibre.Launch" parent="Theme.CamLibre.Dark">
+        <item name="android:windowSplashScreenBackground">@color/cl_brand_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_cl_brand_mark</item>
+        <item name="android:windowSplashScreenAnimationDuration">220</item>
+    </style>
+</resources>

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CamLibre Design System 1.0 — Spacing, Radii, Elevation & Touch Targets -->
+    <dimen name="cl_space_xs">4dp</dimen>
+    <dimen name="cl_space_sm">8dp</dimen>
+    <dimen name="cl_space_md">12dp</dimen>
+    <dimen name="cl_space_lg">16dp</dimen>
+    <dimen name="cl_space_xl">24dp</dimen>
+    <dimen name="cl_space_xxl">32dp</dimen>
+
+    <dimen name="cl_radius_sm">8dp</dimen>
+    <dimen name="cl_radius_md">12dp</dimen>
+    <dimen name="cl_radius_lg">16dp</dimen>
+    <dimen name="cl_radius_pill">999dp</dimen>
+
+    <!-- Accessibility WCAG 2.2 / Android minimum touch target: 48dp -->
+    <dimen name="cl_touch_min">48dp</dimen>
+    <dimen name="cl_toolbar_height">56dp</dimen>
+    <dimen name="cl_bottom_nav_height">64dp</dimen>
+    <dimen name="cl_stroke_thin">1dp</dimen>
+
+    <!-- Typography Scale (sp for font-scaling accessibility) -->
+    <dimen name="cl_text_display">24sp</dimen>
+    <dimen name="cl_text_title">18sp</dimen>
+    <dimen name="cl_text_subtitle">15sp</dimen>
+    <dimen name="cl_text_body">14sp</dimen>
+    <dimen name="cl_text_caption">12sp</dimen>
+    <dimen name="cl_text_badge">11sp</dimen>
+</resources>
