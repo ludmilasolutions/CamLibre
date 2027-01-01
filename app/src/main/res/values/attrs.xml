@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CamLibre Design System 1.0 — Semantic Theme Attributes -->
+    <attr name="clColorBackground" format="color" />
+    <attr name="clColorSurface" format="color" />
+    <attr name="clColorElevatedSurface" format="color" />
+    <attr name="clColorPrimary" format="color" />
+    <attr name="clColorOnPrimary" format="color" />
+    <attr name="clColorSecondary" format="color" />
+    <attr name="clColorTextPrimary" format="color" />
+    <attr name="clColorTextSecondary" format="color" />
+    <attr name="clColorSuccess" format="color" />
+    <attr name="clColorWarning" format="color" />
+    <attr name="clColorError" format="color" />
+    <attr name="clColorDivider" format="color" />
+    <attr name="clColorOverlay" format="color" />
+</resources>

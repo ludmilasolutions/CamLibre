@@ -388,6 +388,27 @@ public class MjpegClient {
         return BitmapFactory.decodeByteArray(jpg, 0, jpg.length, decodeOpts);
     }
 
+    /**
+     * Fetches a single authorized JPEG snapshot with full redirect, TLS, auth, and 4 MB memory protections.
+     */
+    public static Bitmap fetchSingleSnapshot(String snapshotUrl, String username, String password, int timeoutMs) {
+        if (snapshotUrl == null || snapshotUrl.trim().isEmpty()) return null;
+        MjpegClient tmp = new MjpegClient(snapshotUrl, username, password, 1, null);
+        HttpURLConnection conn = null;
+        try {
+            conn = tmp.openSafeConnection(tmp.urlStr, Math.max(1500, Math.min(8000, timeoutMs)));
+            if (conn.getResponseCode() != 200) return null;
+            byte[] jpg = readBoundedStream(conn.getInputStream(), MAX_JPEG_BYTES);
+            return decodeSafeBitmap(jpg);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
     private String sanitize(String msg) {
         return UrlSanitizer.sanitizeText(msg, password);
     }

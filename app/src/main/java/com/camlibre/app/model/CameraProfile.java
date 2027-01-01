@@ -17,6 +17,12 @@ public class CameraProfile {
     public static final String PROTO_MJPEG = "MJPEG";
     public static final int CURRENT_SCHEMA_VERSION = 2;
 
+    public static final String STATUS_CONNECTED = "CONNECTED";
+    public static final String STATUS_OFFLINE = "OFFLINE";
+    public static final String STATUS_UNVERIFIED = "UNVERIFIED";
+    public static final String STATUS_AUTH_ERROR = "AUTH_ERROR";
+    public static final String STATUS_INCOMPATIBLE = "INCOMPATIBLE";
+
     public String id;
     public String name;
     public String protocol;
@@ -39,6 +45,13 @@ public class CameraProfile {
     public boolean ptzEnabled;
     public CameraCapabilities verifiedCapabilities;
     public boolean credentialDecryptFailed;
+
+    // Mission 02 UX organization & real-state metadata (backwards-compatible optional fields)
+    public boolean favorite;
+    public String location;
+    public String lastKnownResolution;
+    public String lastKnownStatus;
+    public long lastConnectedAt;
 
     public CameraProfile() {
         this.id = UUID.randomUUID().toString();
@@ -63,6 +76,11 @@ public class CameraProfile {
         this.ptzEnabled = true;
         this.verifiedCapabilities = null;
         this.credentialDecryptFailed = false;
+        this.favorite = false;
+        this.location = "";
+        this.lastKnownResolution = "";
+        this.lastKnownStatus = STATUS_UNVERIFIED;
+        this.lastConnectedAt = 0L;
     }
 
     public CameraProtocol getCameraProtocol() {
@@ -163,6 +181,11 @@ public class CameraProfile {
         o.put("mac", mac);
         o.put("hdQuality", hdQuality);
         o.put("ptzEnabled", ptzEnabled);
+        o.put("favorite", favorite);
+        o.put("location", location != null ? location : "");
+        o.put("lastKnownResolution", lastKnownResolution != null ? lastKnownResolution : "");
+        o.put("lastKnownStatus", lastKnownStatus != null ? lastKnownStatus : STATUS_UNVERIFIED);
+        o.put("lastConnectedAt", lastConnectedAt);
         if (verifiedCapabilities != null) {
             o.put("verifiedCapabilities", verifiedCapabilities.toJson());
         }
@@ -191,6 +214,16 @@ public class CameraProfile {
         p.mac = o.optString("mac", "");
         p.hdQuality = o.optBoolean("hdQuality", true);
         p.ptzEnabled = o.optBoolean("ptzEnabled", true);
+        p.favorite = o.optBoolean("favorite", false);
+        p.location = o.optString("location", "");
+        p.lastKnownResolution = o.optString("lastKnownResolution", "");
+        p.lastKnownStatus = o.optString("lastKnownStatus", STATUS_UNVERIFIED);
+        try {
+            String tsStr = o.optString("lastConnectedAt", "0");
+            p.lastConnectedAt = Long.parseLong(tsStr);
+        } catch (Exception ignored) {
+            p.lastConnectedAt = 0L;
+        }
         if (o.has("verifiedCapabilities")) {
             try {
                 JSONObject capsObj = o.optJSONObject("verifiedCapabilities");

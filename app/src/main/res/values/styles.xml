@@ -1,19 +1,75 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.CamLibre" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/bg_dark</item>
-        <item name="android:colorBackground">@color/bg_dark</item>
-        <item name="android:colorPrimary">@color/accent_teal</item>
-        <item name="android:colorPrimaryDark">@color/bg_dark</item>
-        <item name="android:colorAccent">@color/accent_teal</item>
-        <item name="android:statusBarColor">@color/bg_dark</item>
-        <item name="android:navigationBarColor">@color/bg_dark</item>
-        <item name="android:textColorPrimary">@color/text_primary</item>
-        <item name="android:textColorSecondary">@color/text_secondary</item>
+    <!-- Dark Theme (Default CamLibre monitoring surface) -->
+    <style name="Theme.CamLibre.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="clColorBackground">@color/cl_dark_bg</item>
+        <item name="clColorSurface">@color/cl_dark_surface</item>
+        <item name="clColorElevatedSurface">@color/cl_dark_elevated</item>
+        <item name="clColorPrimary">@color/cl_dark_primary</item>
+        <item name="clColorOnPrimary">@color/cl_dark_on_primary</item>
+        <item name="clColorSecondary">@color/cl_dark_secondary</item>
+        <item name="clColorTextPrimary">@color/cl_dark_text_primary</item>
+        <item name="clColorTextSecondary">@color/cl_dark_text_secondary</item>
+        <item name="clColorSuccess">@color/cl_dark_success</item>
+        <item name="clColorWarning">@color/cl_dark_warning</item>
+        <item name="clColorError">@color/cl_dark_error</item>
+        <item name="clColorDivider">@color/cl_dark_divider</item>
+        <item name="clColorOverlay">@color/cl_dark_overlay</item>
+
+        <item name="android:windowBackground">@color/cl_dark_bg</item>
+        <item name="android:colorBackground">@color/cl_dark_bg</item>
+        <item name="android:colorPrimary">@color/cl_dark_primary</item>
+        <item name="android:colorPrimaryDark">@color/cl_dark_bg</item>
+        <item name="android:colorAccent">@color/cl_dark_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:textColorPrimary">@color/cl_dark_text_primary</item>
+        <item name="android:textColorSecondary">@color/cl_dark_text_secondary</item>
     </style>
 
-    <style name="Theme.CamLibre.Fullscreen" parent="Theme.CamLibre">
-        <item name="android:windowFullscreen">true</item>
+    <!-- Light Theme (Coherent WCAG 2.2 AA daylight variant) -->
+    <style name="Theme.CamLibre.Light" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="clColorBackground">@color/cl_light_bg</item>
+        <item name="clColorSurface">@color/cl_light_surface</item>
+        <item name="clColorElevatedSurface">@color/cl_light_elevated</item>
+        <item name="clColorPrimary">@color/cl_light_primary</item>
+        <item name="clColorOnPrimary">@color/cl_light_on_primary</item>
+        <item name="clColorSecondary">@color/cl_light_secondary</item>
+        <item name="clColorTextPrimary">@color/cl_light_text_primary</item>
+        <item name="clColorTextSecondary">@color/cl_light_text_secondary</item>
+        <item name="clColorSuccess">@color/cl_light_success</item>
+        <item name="clColorWarning">@color/cl_light_warning</item>
+        <item name="clColorError">@color/cl_light_error</item>
+        <item name="clColorDivider">@color/cl_light_divider</item>
+        <item name="clColorOverlay">@color/cl_light_overlay</item>
+
+        <item name="android:windowBackground">@color/cl_light_bg</item>
+        <item name="android:colorBackground">@color/cl_light_bg</item>
+        <item name="android:colorPrimary">@color/cl_light_primary</item>
+        <item name="android:colorPrimaryDark">@color/cl_light_bg</item>
+        <item name="android:colorAccent">@color/cl_light_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:textColorPrimary">@color/cl_light_text_primary</item>
+        <item name="android:textColorSecondary">@color/cl_light_text_secondary</item>
+    </style>
+
+    <!-- System default base theme -->
+    <style name="Theme.CamLibre" parent="Theme.CamLibre.Dark" />
+
+    <!-- Launch / Splash theme (Android 8-11 drawable + Android 12-15 values-v31 override) -->
+    <style name="Theme.CamLibre.Launch" parent="Theme.CamLibre.Dark">
+        <item name="android:windowBackground">@drawable/bg_splash_screen</item>
+    </style>
+
+    <!-- Fullscreen live player theme -->
+    <style name="Theme.CamLibre.Fullscreen" parent="Theme.CamLibre.Dark">
         <item name="android:windowBackground">#000000</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
     </style>
 </resources>

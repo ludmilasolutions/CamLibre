@@ -1,16 +1,51 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_dark">#0B111A</color>
-    <color name="bg_surface">#141E2B</color>
-    <color name="bg_surface_alt">#1C293B</color>
-    <color name="border_subtle">#26364D</color>
-    <color name="accent_teal">#00D4AA</color>
-    <color name="accent_teal_dark">#00A887</color>
-    <color name="accent_blue">#3B82F6</color>
-    <color name="danger_red">#EF4444</color>
-    <color name="warning_amber">#F59E0B</color>
-    <color name="text_primary">#F1F5F9</color>
-    <color name="text_secondary">#94A3B8</color>
-    <color name="text_on_accent">#06121A</color>
-    <color name="overlay_scrim">#AA0B111A</color>
+    <!-- CamLibre Design System 1.0 — Dark Palette (WCAG 2.2 AA verified) -->
+    <color name="cl_dark_bg">#0B0F14</color>
+    <color name="cl_dark_surface">#131922</color>
+    <color name="cl_dark_elevated">#1C2430</color>
+    <color name="cl_dark_primary">#438CFF</color>
+    <color name="cl_dark_on_primary">#06101C</color>
+    <color name="cl_dark_secondary">#22D3EE</color>
+    <color name="cl_dark_text_primary">#F4F7FB</color>
+    <color name="cl_dark_text_secondary">#94A3B8</color>
+    <color name="cl_dark_success">#22C55E</color>
+    <color name="cl_dark_warning">#F59E0B</color>
+    <color name="cl_dark_error">#F87171</color>
+    <color name="cl_dark_error_solid">#EF4444</color>
+    <color name="cl_dark_divider">#293241</color>
+    <color name="cl_dark_overlay">#CC0B0F14</color>
+
+    <!-- CamLibre Design System 1.0 — Light Palette (WCAG 2.2 AA verified) -->
+    <color name="cl_light_bg">#F4F7FB</color>
+    <color name="cl_light_surface">#FFFFFF</color>
+    <color name="cl_light_elevated">#E8EEF6</color>
+    <color name="cl_light_primary">#1D64D8</color>
+    <color name="cl_light_on_primary">#FFFFFF</color>
+    <color name="cl_light_secondary">#0891B2</color>
+    <color name="cl_light_text_primary">#0F172A</color>
+    <color name="cl_light_text_secondary">#475569</color>
+    <color name="cl_light_success">#15803D</color>
+    <color name="cl_light_warning">#B45309</color>
+    <color name="cl_light_error">#DC2626</color>
+    <color name="cl_light_divider">#CBD5E1</color>
+    <color name="cl_light_overlay">#D90B0F14</color>
+
+    <!-- Brand & Adaptive Icon Colors -->
+    <color name="cl_brand_bg">#0B0F14</color>
+    <color name="cl_brand_primary">#438CFF</color>
+    <color name="cl_brand_secondary">#22D3EE</color>
+
+    <!-- Legacy aliases kept for backwards-compatible drawable/layout references -->
+    <color name="bg_dark">@color/cl_dark_bg</color>
+    <color name="bg_card">@color/cl_dark_surface</color>
+    <color name="bg_input">@color/cl_dark_elevated</color>
+    <color name="accent_teal">@color/cl_dark_primary</color>
+    <color name="accent_teal_dark">#1D64D8</color>
+    <color name="accent_red">@color/cl_dark_error_solid</color>
+    <color name="accent_amber">@color/cl_dark_warning</color>
+    <color name="accent_green">@color/cl_dark_success</color>
+    <color name="text_primary">@color/cl_dark_text_primary</color>
+    <color name="text_secondary">@color/cl_dark_text_secondary</color>
+    <color name="border_subtle">@color/cl_dark_divider</color>
 </resources>
