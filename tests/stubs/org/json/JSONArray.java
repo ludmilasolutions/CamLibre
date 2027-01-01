@@ -32,6 +32,18 @@ public class JSONArray {
         return (v instanceof JSONObject) ? (JSONObject) v : null;
     }
 
+    public JSONObject getJSONObject(int index) throws JSONException {
+        JSONObject o = optJSONObject(index);
+        if (o == null) throw new JSONException("Value at " + index + " is not a JSONObject");
+        return o;
+    }
+
+    public String optString(int index, String fallback) {
+        if (index < 0 || index >= list.size()) return fallback;
+        Object v = list.get(index);
+        return (v == null) ? fallback : String.valueOf(v);
+    }
+
     @Override
     public String toString() {
         StringBuilder sb = new StringBuilder("[");

@@ -32,14 +32,14 @@ fi
 echo "[OK] build.sh --mode release rechaza correctamente firmas sin credenciales explícitas."
 
 echo ""
-echo "=== [QA 4/5] Compilación y ejecución de 50 suites QA (22 Mission 00 + 16 Mission 01 + 12 Mission 02) ==="
+echo "=== [QA 4/5] Compilación y ejecución de 66 suites QA (22 M00 + 16 M01 + 12 M02 + 16 M03) ==="
 rm -rf build/test_stubs build/test_obj
 mkdir -p build/test_stubs build/test_obj
 javac --release 11 -d build/test_stubs tests/stubs/org/json/*.java
 javac --release 11 -Xlint:all,-serial \
   -cp "build/test_stubs:$ANDROID_JAR:build/obj" \
   -d build/test_obj \
-  tests/lab/*.java tests/ProtocolUnitTests.java tests/Mission01EngineTests.java tests/Mission02UiUxTests.java
+  tests/lab/*.java tests/ProtocolUnitTests.java tests/Mission01EngineTests.java tests/Mission02UiUxTests.java tests/Mission03MultiCamTests.java
 echo "--- Mission 00 Regression Suite (22 suites) ---"
 java -cp "build/test_stubs:build/test_obj:build/obj:$ANDROID_JAR" ProtocolUnitTests
 echo ""
@@ -48,9 +48,12 @@ java -cp "build/test_stubs:build/test_obj:build/obj:$ANDROID_JAR" Mission01Engin
 echo ""
 echo "--- Mission 02 UI/UX, Accessibility, i18n & Storage Suite (12 suites) ---"
 java -cp "build/test_stubs:build/test_obj:build/obj:$ANDROID_JAR" Mission02UiUxTests
+echo ""
+echo "--- Mission 03 Multi-Camera Command Center, Device Lab & Benchmarks Suite (16 suites) ---"
+java -cp "build/test_stubs:build/test_obj:build/obj:$ANDROID_JAR" Mission03MultiCamTests
 
 echo ""
 echo "=== [QA 5/5] Verificación de metadatos del APK con aapt2 ==="
-"$SDK_ROOT/build-tools/35.0.0/aapt2" dump badging build/apk/CamLibre-v1.2.0-debug.apk | head -n 25
+"$SDK_ROOT/build-tools/35.0.0/aapt2" dump badging build/apk/CamLibre-v1.3.0-debug.apk | head -n 25
 echo ""
 echo "=== TODAS LAS VERIFICACIONES QA COMPLETADAS CON ÉXITO ==="
