@@ -199,8 +199,32 @@ public final class RecordingsSectionController {
         bodyHost.addView(btnRecover);
     }
 
-    // 2. TIMELINE TAB
+    // 2. TIMELINE TAB (Real camera selector, real zoom window filtering & pagination)
     private void renderTimelineTab() {
+        List<CameraProfile> allCams = cameraStore.loadAll();
+        HorizontalScrollView camScroll = new HorizontalScrollView(activity);
+        camScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout camRow = new LinearLayout(activity);
+        camRow.setOrientation(LinearLayout.HORIZONTAL);
+        camRow.addView(CamLibreComponents.createFilterChip(activity, palette,
+                activity.getString(R.string.monitoring_group_all), timelineCameraId.isEmpty(), v -> {
+                    timelineCameraId = "";
+                    renderActiveSubTab();
+                }));
+        for (CameraProfile c : allCams) {
+            camRow.addView(CamLibreComponents.createFilterChip(activity, palette, c.name,
+                    c.id.equals(timelineCameraId), v -> {
+                        timelineCameraId = c.id;
+                        renderActiveSubTab();
+                    }));
+        }
+        camScroll.addView(camRow);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = ThemeManager.dp(activity, 8);
+        camScroll.setLayoutParams(clp);
+        bodyHost.addView(camScroll);
+
         LinearLayout navRow = new LinearLayout(activity);
         navRow.setOrientation(LinearLayout.HORIZONTAL);
         navRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -233,7 +257,20 @@ public final class RecordingsSectionController {
 
         RecordingTimelineEngine.DayTimeline tl = RecordingTimelineEngine.buildDayTimeline(
                 nvrEngine.getIndexRepository(), timelineCameraId, timelineDayMs, TimeZone.getDefault());
-        if (tl.blocks.isEmpty()) {
+        // Apply genuine zoom window filtering relative to latest recorded block (or day start)
+        long windowMs = timelineZoom.windowMinutes * 60_000L;
+        long anchorEnd = tl.blocks.isEmpty() ? tl.dayEndMs : tl.blocks.get(tl.blocks.size() - 1).endMs;
+        long windowStart = (timelineZoom == RecordingTimelineEngine.ZoomLevel.DAY)
+                ? tl.dayStartMs : Math.max(tl.dayStartMs, anchorEnd - windowMs);
+
+        java.util.List<RecordingTimelineEngine.TimelineBlock> visibleBlocks = new java.util.ArrayList<>();
+        for (RecordingTimelineEngine.TimelineBlock b : tl.blocks) {
+            if (b.endMs >= windowStart && b.startMs <= anchorEnd) {
+                visibleBlocks.add(b);
+            }
+        }
+
+        if (visibleBlocks.isEmpty()) {
             bodyHost.addView(CamLibreComponents.createEmptyState(
                     activity, palette, R.drawable.ic_cl_recordings,
                     activity.getString(R.string.nvr_tab_timeline),
@@ -242,7 +279,9 @@ public final class RecordingsSectionController {
             return;
         }
         DateFormat tf = DateFormat.getTimeInstance(DateFormat.SHORT);
-        for (RecordingTimelineEngine.TimelineBlock b : tl.blocks) {
+        int maxShown = Math.min(visibleBlocks.size(), 50);
+        for (int i = 0; i < maxShown; i++) {
+            RecordingTimelineEngine.TimelineBlock b = visibleBlocks.get(i);
             String range = tf.format(new Date(b.startMs)) + " – " + tf.format(new Date(b.endMs));
             String title = b.type == RecordingTimelineEngine.BlockType.INTERRUPTION_GAP
                     ? activity.getString(R.string.nvr_timeline_gap)
@@ -354,12 +393,26 @@ public final class RecordingsSectionController {
             bodyHost.addView(CamLibreComponents.createSettingsRow(
                     activity, palette,
                     "Cámara: " + s.cameraId + (s.enabled ? "" : " (Pausada)"),
-                    window + (s.chargingOnly ? " • Solo cargando" : ""),
+                    window + (s.chargingOnly ? " • Solo cargando" : "")
+                            + (s.lastStatus != null && !s.lastStatus.isEmpty() ? " • " + s.lastStatus : ""),
                     s.enabled ? "ON" : "OFF",
                     v -> {
-                        s.enabled = !s.enabled;
-                        nvrEngine.getIndexRepository().upsertSchedule(s);
-                        renderActiveSubTab();
+                        String[] actions = {
+                                s.enabled ? "Pausar programación" : "Activar programación",
+                                activity.getString(R.string.action_delete)
+                        };
+                        new AlertDialog.Builder(activity)
+                                .setTitle(window)
+                                .setItems(actions, (dlg, which) -> {
+                                    if (which == 0) {
+                                        s.enabled = !s.enabled;
+                                        nvrEngine.getIndexRepository().upsertSchedule(s);
+                                    } else {
+                                        nvrEngine.getIndexRepository().deleteSchedule(s.scheduleId);
+                                    }
+                                    renderActiveSubTab();
+                                })
+                                .show();
                     }));
         }
     }

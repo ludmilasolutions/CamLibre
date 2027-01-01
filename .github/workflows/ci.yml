@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   verify-and-build:
-    name: Security Scan, 86 QA Suites & Android APK Build (v1.4.0)
+    name: Security Scan, 94 QA Suites & Android APK Build (v1.4.1)
     runs-on: ubuntu-latest
 
     steps:
@@ -34,7 +34,7 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0" >/dev/null
 
-      - name: Run full QA suite (secret scan, static check, 86 unit/integration/lab/UI/multicam/NVR tests, debug APK)
+      - name: Run full QA suite (secret scan, static check, 94 tests, debug APK)
         run: |
           chmod +x build.sh scripts/run-qa.sh scripts/android-runtime-validate.sh
           ./scripts/run-qa.sh
@@ -42,13 +42,13 @@ jobs:
       - name: Verify debug APK checksum
         run: |
           cd build/apk
-          sha256sum -c CamLibre-v1.4.0-debug.apk.sha256
+          sha256sum -c CamLibre-v1.4.1-debug.apk.sha256
 
       - name: Upload verified debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CamLibre-v1.4.0-debug-apk
+          name: CamLibre-v1.4.1-debug-apk
           path: |
-            build/apk/CamLibre-v1.4.0-debug.apk
-            build/apk/CamLibre-v1.4.0-debug.apk.sha256
+            build/apk/CamLibre-v1.4.1-debug.apk
+            build/apk/CamLibre-v1.4.1-debug.apk.sha256
           retention-days: 14

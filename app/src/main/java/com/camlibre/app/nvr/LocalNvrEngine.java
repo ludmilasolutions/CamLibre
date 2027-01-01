@@ -2,7 +2,11 @@ package com.camlibre.app.nvr;
 
 import android.content.Context;
 
+import com.camlibre.app.engine.CameraConnectionManager;
+import com.camlibre.app.engine.CameraEngine;
+import com.camlibre.app.engine.CameraSession;
 import com.camlibre.app.model.CameraProfile;
+import com.camlibre.app.nvr.RecordingIndexRepository.ScheduleRecord;
 import com.camlibre.app.nvr.RecordingIndexRepository.SegmentRecord;
 import com.camlibre.app.nvr.RecordingPolicyEngine.CameraRecordingPolicy;
 import com.camlibre.app.nvr.RecordingPolicyEngine.ConflictAction;
@@ -22,20 +26,29 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * CamLibre Local NVR Engine 1.0 (Fase C–U).
+ * CamLibre Local NVR Engine 1.1 (Mission 04.1 — Real End-to-End Integration & Reliability).
  *
- * Central local-first NVR coordinator integrated with Universal Camera Engine & Smart Resource Manager:
- * - Direct-stream encoded H.264/H.265 remux recording WITHOUT requiring video rendering or a MediaCodec decoder.
- * - Strict per-camera session isolation (zero duplicate recording streams for the same camera).
- * - Automatic keyframe-aligned segmented rotation (default 5 min) and atomic 11-step finalization.
- * - Non-blocking disk finalization worker pool (never blocks UI main thread).
- * - Safe recovery, retention enforcement, protected recordings, bookmarks, and sanitized diagnostics.
+ * Upgraded guarantees:
+ * - Wired directly into CameraConnectionManager (Camera -> Adapter -> CameraSession -> MediaPipeline
+ *   -> EncodedFrameTap -> LocalNvrEngine -> SegmentWriter -> MP4 -> SQLite -> Timeline -> Playback).
+ * - Supports headless direct-stream recording (surface == null, zero MediaCodec video decoders).
+ * - Collision-proof unique filenames embedding cameraId + sessionId + segmentId + millisecond timestamp.
+ * - Per-session synchronization lock (`session.writeLock`) + async off-UI finalization so finalizing
+ *   Camera A NEVER blocks Camera B.
+ * - Active temp file exclusion in startup/manual recovery so active recordings are NEVER touched.
+ * - Integrated Intelligent Storage 2.0 auto-enforcement on start and rotation (applies opt-in
+ *   retention or stops cleanly with STORAGE_LOW preserving existing recordings).
+ * - Live schedule evaluator (`evaluateSchedulesTick`) coordinating continuous/scheduled sessions
+ *   and ForegroundRecordingService.
  */
 public final class LocalNvrEngine {
 
@@ -50,16 +63,19 @@ public final class LocalNvrEngine {
         public final RecordingMode mode;
         public final CameraRecordingPolicy policy;
         public final SegmentWriter writer;
+        /** Isolated per-session lock so finalizing one camera never blocks another camera. */
+        final Object writeLock = new Object();
         public volatile RecordingState state = RecordingState.INITIALIZING;
         public volatile SegmentRecord currentSegment;
         public volatile long sessionStartMs;
         public volatile long totalSessionBytes;
         public volatile int completedSegmentsCount;
         public volatile boolean explicitUserStopped = false;
+        public volatile boolean ownsHeadlessStream = false;
 
         ActiveRecordingSession(CameraProfile camera, RecordingMode mode,
                                CameraRecordingPolicy policy, SegmentWriter writer, long nowMs) {
-            this.sessionId = "nvr-" + UUID.randomUUID().toString().substring(0, 10);
+            this.sessionId = "nvr-" + UUID.randomUUID().toString().substring(0, 8);
             this.camera = camera;
             this.mode = mode;
             this.policy = policy;
@@ -69,6 +85,7 @@ public final class LocalNvrEngine {
     }
 
     private static volatile LocalNvrEngine singleton;
+    private static final AtomicLong FILENAME_SEQ = new AtomicLong(0L);
 
     private final RecordingIndexRepository indexRepo;
     private final RecordingPolicyEngine policyEngine = new RecordingPolicyEngine();
@@ -91,15 +108,21 @@ public final class LocalNvrEngine {
 
     private volatile Listener listener;
     private volatile int maxConcurrentRecordings = 2;
+    private volatile RetentionPolicyManager.RetentionConfig activeRetentionConfig =
+            new RetentionPolicyManager.RetentionConfig(RetentionPolicyManager.RetentionMode.NONE, false, 7,
+                    StorageBudgetManager.DEFAULT_BUDGET_BYTES);
+    private volatile CameraConnectionManager boundConnectionManager;
 
     public static synchronized LocalNvrEngine getInstance(Context context) {
         if (singleton == null && context != null) {
             Context appCtx = context.getApplicationContext();
-            singleton = new LocalNvrEngine(
+            LocalNvrEngine eng = new LocalNvrEngine(
                     new RecordingIndexRepository(appCtx),
                     StorageBudgetManager.getRecordingsRootDir(appCtx),
                     StorageBudgetManager.getTempRecordingsDir(appCtx),
                     StorageBudgetManager.getExportsDir(appCtx));
+            eng.attachToConnectionManager(CameraEngine.getInstance().getConnectionManager());
+            singleton = eng;
         }
         return singleton;
     }
@@ -116,9 +139,27 @@ public final class LocalNvrEngine {
         this.protectedManager = new ProtectedRecordingManager(indexRepo);
     }
 
+    /**
+     * Connects this NVR engine directly to CameraConnectionManager so every live or headless
+     * CameraSession automatically streams encoded H.264/H.265 frames into active recording sessions.
+     */
+    public void attachToConnectionManager(CameraConnectionManager connMgr) {
+        this.boundConnectionManager = connMgr;
+        if (connMgr != null) {
+            connMgr.setGlobalEncodedFrameListener((cameraId, annexB, isHevc, ptsUs, wallMs) -> {
+                if (isRecording(cameraId)) {
+                    feedEncodedVideo(cameraId, annexB, isHevc, ptsUs, wallMs);
+                }
+            });
+        }
+    }
+
     public void setListener(Listener listener) { this.listener = listener; }
     public void setMaxConcurrentRecordings(int max) { this.maxConcurrentRecordings = Math.max(1, Math.min(8, max)); }
     public int getMaxConcurrentRecordings() { return maxConcurrentRecordings; }
+    public void setRetentionConfig(RetentionPolicyManager.RetentionConfig cfg) {
+        if (cfg != null) this.activeRetentionConfig = cfg;
+    }
 
     public RecordingIndexRepository getIndexRepository() { return indexRepo; }
     public RecordingPolicyEngine getPolicyEngine() { return policyEngine; }
@@ -134,22 +175,92 @@ public final class LocalNvrEngine {
     public int getActiveRecordingCount() { return activeSessions.size(); }
     public boolean isRecording(String cameraId) { return cameraId != null && activeSessions.containsKey(cameraId); }
     public ActiveRecordingSession getActiveSession(String cameraId) { return cameraId != null ? activeSessions.get(cameraId) : null; }
+    public List<ActiveRecordingSession> getAllActiveSessions() { return new ArrayList<>(activeSessions.values()); }
 
-    public List<ActiveRecordingSession> getAllActiveSessions() {
-        return new ArrayList<>(activeSessions.values());
+    /**
+     * Collision-proof filename generator embedding sanitized camera name, cameraId prefix,
+     * sessionId, segmentId, millisecond timestamp, and monotonic counter.
+     * Guarantees two cameras with the exact same display name NEVER overwrite each other.
+     */
+    public static String buildCollisionProofSegmentFilename(String cameraName, String cameraId,
+                                                            String sessionId, String segmentId, long nowMs) {
+        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date(nowMs));
+        String safeName = (cameraName != null ? cameraName : "Cam")
+                .replaceAll("[^a-zA-Z0-9\\s-]", "").trim().replaceAll("\\s+", "_");
+        if (safeName.isEmpty()) safeName = "Cam";
+        if (safeName.length() > 18) safeName = safeName.substring(0, 18);
+
+        String safeCamId = (cameraId != null ? cameraId : "id").replaceAll("[^a-zA-Z0-9]", "");
+        if (safeCamId.length() > 8) safeCamId = safeCamId.substring(0, 8);
+        String safeSess = (sessionId != null ? sessionId : "s").replaceAll("[^a-zA-Z0-9]", "");
+        if (safeSess.length() > 8) safeSess = safeSess.substring(0, 8);
+        String safeSeg = (segmentId != null ? segmentId : "g").replaceAll("[^a-zA-Z0-9]", "");
+        if (safeSeg.length() > 8) safeSeg = safeSeg.substring(0, 8);
+        long seq = FILENAME_SEQ.incrementAndGet();
+
+        return "CamLibre_" + safeName + "_" + safeCamId + "_" + safeSess + "_" + safeSeg + "_" + ts + "_" + seq + ".mp4";
+    }
+
+    /** Returns absolute paths of all temp files currently written by active sessions (excluded from recovery). */
+    public Set<String> getActiveTempFilePaths() {
+        Set<String> paths = new HashSet<>();
+        for (ActiveRecordingSession s : activeSessions.values()) {
+            File f = s.writer.getActiveTempFile();
+            if (f != null) paths.add(f.getAbsolutePath());
+        }
+        return paths;
     }
 
     /**
-     * Starts a direct-stream recording session for a camera after policy, codec,
-     * and concurrency budget verification. Does NOT consume a MediaCodec video decoder.
+     * Checks Intelligent Storage 2.0 budget before starting or rotating a segment.
+     * Applies opt-in retention if configured; returns false if storage remains full.
      */
-    public synchronized PolicyDecision startRecordingSession(CameraProfile camera,
-                                                             boolean manualRequested,
-                                                             boolean scheduleActiveNow,
-                                                             EnvironmentSignals env,
-                                                             SegmentWriter.MuxerSink customSink,
-                                                             String sourceAudioCodec,
-                                                             long nowMs) {
+    public boolean ensureStorageBudgetAvailable(long nowMs) {
+        RetentionPolicyManager.RetentionConfig cfg = this.activeRetentionConfig;
+        if (cfg == null || cfg.maxStorageBytes <= 0L) return true;
+        long used = StorageBudgetManager.computeDirectoryBytes(recordingsRootDir);
+        if (used < cfg.maxStorageBytes) return true;
+        RetentionPolicyManager.RetentionResult res = runRetentionEnforcement(cfg, nowMs);
+        return !res.shouldPauseNewRecordings;
+    }
+
+    /**
+     * Starts a direct-stream recording session and optionally opens/reuses a real CameraSession
+     * on the bound CameraConnectionManager (headless if no live view is active).
+     */
+    public PolicyDecision startLiveOrHeadlessRecording(CameraProfile camera,
+                                                       boolean manualRequested,
+                                                       boolean scheduleActiveNow,
+                                                       EnvironmentSignals env,
+                                                       SegmentWriter.MuxerSink customSink,
+                                                       String sourceAudioCodec,
+                                                       long nowMs,
+                                                       Context optionalContext) {
+        PolicyDecision decision = startRecordingSession(
+                camera, manualRequested, scheduleActiveNow, env, customSink, sourceAudioCodec, nowMs);
+        if (decision.action == ConflictAction.START_NEW) {
+            ActiveRecordingSession s = activeSessions.get(camera.id);
+            CameraConnectionManager cm = this.boundConnectionManager;
+            if (cm != null && s != null) {
+                boolean hadExisting = cm.getActiveSession(camera.id) != null
+                        && !cm.getActiveSession(camera.id).isClosed();
+                CameraSession cs = cm.openOrReuseHeadlessSession(camera, s.policy.preferHdQuality, null);
+                s.ownsHeadlessStream = !hadExisting && cs != null;
+            }
+            if (optionalContext != null) {
+                ForegroundRecordingService.startIfAuthorized(optionalContext, activeSessions.size());
+            }
+        }
+        return decision;
+    }
+
+    public PolicyDecision startRecordingSession(CameraProfile camera,
+                                                boolean manualRequested,
+                                                boolean scheduleActiveNow,
+                                                EnvironmentSignals env,
+                                                SegmentWriter.MuxerSink customSink,
+                                                String sourceAudioCodec,
+                                                long nowMs) {
         if (camera == null || camera.id == null || camera.id.isEmpty()) {
             return new PolicyDecision(ConflictAction.DENY_BLOCKED, RecordingMode.DISABLED,
                     RecordingState.TerminationReason.NONE, "Cámara inválida");
@@ -159,12 +270,16 @@ public final class LocalNvrEngine {
                     RecordingState.TerminationReason.WRITE_ERROR,
                     "MJPEG no admite remux directo a MP4 sin recodificación costosa; usá capturas o RTSP/ONVIF.");
         }
+        boolean storageOk = env.hasFreeStorage && ensureStorageBudgetAvailable(nowMs);
+        EnvironmentSignals effectiveEnv = new EnvironmentSignals(
+                env.charging, env.batteryPercent, env.thermalSeverity, env.lowMemory,
+                env.unmeteredWifi, storageOk, env.explicitUserStopped);
 
         CameraRecordingPolicy policy = indexRepo.getPolicy(camera.id);
         ActiveRecordingSession existing = activeSessions.get(camera.id);
         PolicyDecision decision = policyEngine.evaluate(
                 policy, existing != null, existing != null ? existing.mode : null,
-                manualRequested, scheduleActiveNow, env);
+                manualRequested, scheduleActiveNow, effectiveEnv);
 
         if (decision.action == ConflictAction.KEEP_EXISTING_NO_DUPLICATE) {
             return decision;
@@ -182,49 +297,100 @@ public final class LocalNvrEngine {
 
         SegmentWriter writer = new SegmentWriter(customSink, policy.segmentDurationMinutes, policy.recordAudio);
         ActiveRecordingSession session = new ActiveRecordingSession(camera, decision.effectiveMode, policy, writer, nowMs);
-        openNextSegmentInternal(session, sourceAudioCodec, nowMs);
+        synchronized (session.writeLock) {
+            openNextSegmentInternal(session, sourceAudioCodec, nowMs);
+        }
         activeSessions.put(camera.id, session);
         notifyState(camera.id, session.state, "Esperando keyframe (" + writer.getAudioCapability().labelEs + ")");
         return decision;
     }
 
     /**
-     * Feeds an encoded Annex-B H.264/H.265 frame directly into the camera's active NVR writer
-     * (NO Surface or video decoder needed). Automatically rotates segments on keyframe boundaries,
-     * resolution changes, or codec switches.
+     * Evaluates all saved schedules and continuous policies for {@code cameras} at {@code nowMs}:
+     * starts authorized cameras (headless or reusing live stream) and stops ended schedules cleanly.
      */
-    public synchronized boolean feedEncodedVideo(String cameraId, byte[] annexB, boolean hevcHint,
-                                                 long ptsUs, long nowMs) {
-        ActiveRecordingSession session = activeSessions.get(cameraId);
-        if (session == null || !session.state.isActiveRecording()) return false;
-        try {
-            SegmentWriter.WriteOutcome out = session.writer.writeAccessUnit(annexB, hevcHint, ptsUs, nowMs);
-            if (out.rotationNeeded) {
-                // Finalize current segment atomically and open next segment with this same keyframe!
-                rotateSegmentInternal(session, out.rotationReason, nowMs);
-                SegmentWriter.WriteOutcome retry = session.writer.writeAccessUnit(annexB, hevcHint, ptsUs, nowMs);
-                if (retry.frameWritten) {
-                    onFrameWritten(session, annexB.length, nowMs);
+    public int evaluateSchedulesTick(List<CameraProfile> cameras, EnvironmentSignals env,
+                                     long nowMs, TimeZone tz, boolean backgroundRestricted,
+                                     SegmentWriter.MuxerSink optionalTestSink, Context optionalContext) {
+        if (cameras == null) return 0;
+        List<ScheduleRecord> allSchedules = indexRepo.loadAllSchedules();
+        int startedCount = 0;
+
+        for (CameraProfile cam : cameras) {
+            if (cam == null || cam.id == null) continue;
+            boolean anyScheduleActive = false;
+            for (ScheduleRecord s : allSchedules) {
+                if (!cam.id.equals(s.cameraId)) continue;
+                RecordingScheduler.ScheduleEvaluation ev = RecordingScheduler.evaluate(
+                        s, nowMs, tz, env.charging, env.batteryPercent, env.unmeteredWifi, backgroundRestricted);
+                s.lastStatus = ev.status.labelEs;
+                if (ev.shouldRecordNow) {
+                    anyScheduleActive = true;
+                    s.lastRunMs = nowMs;
                 }
-                return retry.frameWritten;
+                indexRepo.upsertSchedule(s);
             }
-            if (out.frameWritten) {
-                onFrameWritten(session, annexB.length, nowMs);
+
+            CameraRecordingPolicy pol = indexRepo.getPolicy(cam.id);
+            ActiveRecordingSession active = activeSessions.get(cam.id);
+            boolean shouldBeAutoRecording = (pol.mode == RecordingMode.CONTINUOUS)
+                    || (pol.mode == RecordingMode.SCHEDULED && anyScheduleActive);
+
+            if (shouldBeAutoRecording && active == null) {
+                PolicyDecision dec = startLiveOrHeadlessRecording(
+                        cam, false, anyScheduleActive, env, optionalTestSink, "", nowMs, optionalContext);
+                if (dec.action == ConflictAction.START_NEW) startedCount++;
+            } else if (!shouldBeAutoRecording && active != null && active.mode == RecordingMode.SCHEDULED) {
+                stopRecordingSession(cam.id, RecordingState.TerminationReason.SCHEDULE_ENDED, nowMs, optionalContext);
             }
-            return out.frameWritten;
-        } catch (IOException e) {
-            indexRepo.recordHealthEvent(cameraId, "ERROR", "Error de escritura en segmento: " + e.getMessage());
-            stopRecordingSession(cameraId, RecordingState.TerminationReason.WRITE_ERROR, nowMs);
-            return false;
         }
+        return startedCount;
     }
 
     /**
-     * Stops an active recording session and executes atomic 11-step finalization on the current segment.
+     * Feeds an encoded Annex-B H.264/H.265 frame directly into the camera's active NVR writer
+     * using isolated per-session locking so finalizing one camera NEVER blocks another camera.
      */
-    public synchronized SegmentFinalizer.FinalizeResult stopRecordingSession(String cameraId,
-                                                                             RecordingState.TerminationReason reason,
-                                                                             long nowMs) {
+    public boolean feedEncodedVideo(String cameraId, byte[] annexB, boolean hevcHint,
+                                    long ptsUs, long nowMs) {
+        ActiveRecordingSession session = activeSessions.get(cameraId);
+        if (session == null || !session.state.isActiveRecording()) return false;
+        synchronized (session.writeLock) {
+            if (!session.state.isActiveRecording()) return false;
+            try {
+                SegmentWriter.WriteOutcome out = session.writer.writeAccessUnit(annexB, hevcHint, ptsUs, nowMs);
+                if (out.rotationNeeded) {
+                    rotateSegmentInternal(session, out.rotationReason, nowMs);
+                    if (!ensureStorageBudgetAvailable(nowMs)) {
+                        stopRecordingSession(cameraId, RecordingState.TerminationReason.STORAGE_LOW, nowMs);
+                        return false;
+                    }
+                    SegmentWriter.WriteOutcome retry = session.writer.writeAccessUnit(annexB, hevcHint, ptsUs, nowMs);
+                    if (retry.frameWritten) onFrameWritten(session, annexB.length, nowMs);
+                    return retry.frameWritten;
+                }
+                if (out.frameWritten) {
+                    onFrameWritten(session, annexB.length, nowMs);
+                }
+                return out.frameWritten;
+            } catch (IOException e) {
+                indexRepo.recordHealthEvent(cameraId, "ERROR", "Error de escritura en segmento: " + e.getMessage());
+                stopRecordingSession(cameraId, RecordingState.TerminationReason.WRITE_ERROR, nowMs);
+                return false;
+            }
+        }
+    }
+
+    public SegmentFinalizer.FinalizeResult stopRecordingSession(String cameraId,
+                                                                RecordingState.TerminationReason reason,
+                                                                long nowMs) {
+        return stopRecordingSession(cameraId, reason, nowMs, null);
+    }
+
+    public SegmentFinalizer.FinalizeResult stopRecordingSession(String cameraId,
+                                                                RecordingState.TerminationReason reason,
+                                                                long nowMs,
+                                                                Context optionalContext) {
         ActiveRecordingSession session = activeSessions.remove(cameraId);
         if (session == null) {
             return new SegmentFinalizer.FinalizeResult(RecordingState.FAILED, false, null, null,
@@ -233,18 +399,37 @@ public final class LocalNvrEngine {
         if (reason == RecordingState.TerminationReason.USER_STOPPED) {
             session.explicitUserStopped = true;
         }
-        return finalizeCurrentSegmentSync(session, reason, nowMs);
+        SegmentFinalizer.FinalizeResult res;
+        synchronized (session.writeLock) {
+            res = finalizeCurrentSegmentSync(session, reason, nowMs);
+        }
+        if (session.ownsHeadlessStream && boundConnectionManager != null) {
+            boundConnectionManager.closeSession(cameraId);
+        }
+        if (optionalContext != null && activeSessions.isEmpty()) {
+            ForegroundRecordingService.stopServiceCleanly(optionalContext);
+        }
+        return res;
     }
 
-    public synchronized void stopAllSessions(RecordingState.TerminationReason reason, long nowMs) {
+    /** Off-UI-thread asynchronous stop & finalization (never blocks main thread). */
+    public Future<SegmentFinalizer.FinalizeResult> stopRecordingSessionAsync(String cameraId,
+                                                                             RecordingState.TerminationReason reason,
+                                                                             long nowMs,
+                                                                             Context optionalContext) {
+        return diskIoExecutor.submit(() -> stopRecordingSession(cameraId, reason, nowMs, optionalContext));
+    }
+
+    public void stopAllSessions(RecordingState.TerminationReason reason, long nowMs) {
         List<String> ids = new ArrayList<>(activeSessions.keySet());
         for (String id : ids) {
             stopRecordingSession(id, reason, nowMs);
         }
     }
 
+    /** Startup / manual recovery excluding all active session temp files. */
     public RecordingRecoveryManager.RecoveryReport runStartupRecovery() {
-        return recoveryManager.scanAndRecover(tempDir, recordingsRootDir);
+        return recoveryManager.scanAndRecover(tempDir, recordingsRootDir, getActiveTempFilePaths());
     }
 
     public RetentionPolicyManager.RetentionResult runRetentionEnforcement(RetentionPolicyManager.RetentionConfig config,
@@ -265,10 +450,6 @@ public final class LocalNvrEngine {
         return ids;
     }
 
-    /**
-     * Builds a sanitized local NVR diagnostics block for Hardware Validation Kit 3.0
-     * (strictly excludes passwords, tokens, and private recording media).
-     */
     public String buildSanitizedNvrDiagnosticSummary() {
         List<SegmentRecord> segs = indexRepo.querySegments(null, 0, 0, false, 500, 0);
         int protectedCount = 0;
@@ -315,10 +496,6 @@ public final class LocalNvrEngine {
 
     private void openNextSegmentInternal(ActiveRecordingSession session, String audioCodec, long nowMs) {
         if (!tempDir.exists()) tempDir.mkdirs();
-        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date(nowMs));
-        String fileName = RecordingsRepository.buildSafeCaptureFilename(session.camera.name, ts, "mp4");
-        File tmpFile = new File(tempDir, fileName + ".tmp");
-
         SegmentRecord rec = new SegmentRecord();
         rec.sessionId = session.sessionId;
         rec.cameraId = session.camera.id;
@@ -327,6 +504,10 @@ public final class LocalNvrEngine {
         rec.state = RecordingState.WAITING_FOR_KEYFRAME;
         rec.startMs = nowMs;
         rec.endMs = nowMs;
+
+        String fileName = buildCollisionProofSegmentFilename(
+                session.camera.name, session.camera.id, session.sessionId, rec.segmentId, nowMs);
+        File tmpFile = new File(tempDir, fileName + ".tmp");
         rec.filePath = tmpFile.getAbsolutePath();
         rec.integrityStatus = "PENDING";
 

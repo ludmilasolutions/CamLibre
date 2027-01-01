@@ -26,15 +26,24 @@ public class MediaPipeline {
         void onRecordingStateChanged(String state);
     }
 
+    public interface EncodedFrameTap {
+        void onEncodedVideoFrame(byte[] annexBData, boolean isHevc, long ptsUs, long wallMs);
+    }
+
     private final Listener listener;
     private HardwareVideoDecoder videoDecoder;
     private AdpcmAudioPlayer adpcmAudioPlayer;
     private G711AudioPlayer g711AudioPlayer;
     private final AtomicReference<Bitmap> latestBitmap = new AtomicReference<>(null);
+    private volatile EncodedFrameTap encodedFrameTap;
     private volatile boolean muted = true;
     private volatile boolean firstBitmapDelivered = false;
     private volatile int lastBitmapW = 0;
     private volatile int lastBitmapH = 0;
+
+    public void setEncodedFrameTap(EncodedFrameTap tap) {
+        this.encodedFrameTap = tap;
+    }
 
     public MediaPipeline(Surface surface, Listener listener) {
         this.listener = listener;
@@ -78,6 +87,11 @@ public class MediaPipeline {
     }
 
     public void feedEncodedVideo(byte[] annexBData, boolean isHevc) {
+        EncodedFrameTap tap = this.encodedFrameTap;
+        if (tap != null && annexBData != null && annexBData.length >= 4) {
+            long nowMs = System.currentTimeMillis();
+            tap.onEncodedVideoFrame(annexBData, isHevc, System.nanoTime() / 1000L, nowMs);
+        }
         if (videoDecoder != null) {
             videoDecoder.feedAnnexB(annexBData, isHevc);
         }

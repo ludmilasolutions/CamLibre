@@ -233,7 +233,7 @@ public class ProtocolUnitTests {
         String report = diag.buildSanitizedReport(35, "SuperSecreto99");
         assertTrue(!report.contains("SuperSecreto99"), "Diagnostic report MUST NOT contain password");
         assertTrue(!report.contains("YWRtaW46"), "Diagnostic report MUST NOT contain Basic auth token");
-        assertTrue(report.contains("Versión de app: 1.4.0"), "Report must include app version");
+        assertTrue(report.contains("Versión de app: 1.4.1"), "Report must include app version");
         pass("testUrlSanitizerAndDiagnosticRedaction");
     }
 

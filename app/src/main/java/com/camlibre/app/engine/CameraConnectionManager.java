@@ -25,11 +25,33 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class CameraConnectionManager {
 
+    public interface GlobalEncodedFrameListener {
+        void onCameraEncodedFrame(String cameraId, byte[] annexBData, boolean isHevc, long ptsUs, long wallMs);
+    }
+
     private final CameraProfileRegistry registry;
     private final Map<String, CameraSession> activeSessions = new ConcurrentHashMap<>();
+    private volatile GlobalEncodedFrameListener globalFrameListener;
 
     public CameraConnectionManager(CameraProfileRegistry registry) {
         this.registry = registry;
+    }
+
+    public void setGlobalEncodedFrameListener(GlobalEncodedFrameListener listener) {
+        this.globalFrameListener = listener;
+        for (Map.Entry<String, CameraSession> e : activeSessions.entrySet()) {
+            attachTap(e.getKey(), e.getValue());
+        }
+    }
+
+    private void attachTap(String cameraId, CameraSession session) {
+        if (session == null) return;
+        session.setEncodedFrameTap((data, hevc, ptsUs, wallMs) -> {
+            GlobalEncodedFrameListener l = this.globalFrameListener;
+            if (l != null) {
+                l.onCameraEncodedFrame(cameraId, data, hevc, ptsUs, wallMs);
+            }
+        });
     }
 
     /**
@@ -107,9 +129,28 @@ public class CameraConnectionManager {
         }
 
         CameraSession session = new CameraSession(profile, chosen, adapter, surface, preferMainStream, callback);
+        attachTap(profile.id, session);
         activeSessions.put(profile.id, session);
         session.start();
         return session;
+    }
+
+    /**
+     * Reuses an existing active CameraSession if already open (avoiding duplicate connections),
+     * or opens a headless (surface == null) session strictly for NVR direct-stream recording.
+     */
+    public synchronized CameraSession openOrReuseHeadlessSession(CameraProfile profile,
+                                                                 boolean preferMainStream,
+                                                                 CameraSession.Callback callback) {
+        if (profile == null || profile.id == null) {
+            throw new IllegalArgumentException("CameraProfile cannot be null");
+        }
+        CameraSession existing = activeSessions.get(profile.id);
+        if (existing != null && !existing.isClosed()) {
+            attachTap(profile.id, existing);
+            return existing;
+        }
+        return openSession(profile, null, preferMainStream, callback);
     }
 
     public CameraProtocol selectProtocolForLive(CameraProfile profile) {
