@@ -155,18 +155,113 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
     private int videoHeight = 9;
     private int lightModeIndex = 0; // 0=Auto, 1=On, 2=Off
     private long recordingStartMs = 0L;
+    private final java.util.concurrent.ExecutorService nvrCommands =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private volatile String manualNvrCameraId;
+    private volatile boolean nvrCommandPending;
+    private final com.camlibre.app.ai.MotionDetector motionDetector = new com.camlibre.app.ai.MotionDetector();
+    private final com.camlibre.app.ai.EventDeduplicator motionDedup = new com.camlibre.app.ai.EventDeduplicator();
+    private final com.camlibre.app.ai.SmartAlertManager motionAlerts = new com.camlibre.app.ai.SmartAlertManager();
+    private com.camlibre.app.ai.EventRecordingCoordinator eventRecorder;
+    private volatile boolean motionBusy;
+    private final Runnable motionTick = new Runnable() {
+        @Override public void run() {
+            if (!activityStarted || !prefs.isLiveMotionEnabled()) return;
+            mainHandler.postDelayed(this, 1000);
+            if (motionBusy || !surfaceReady || !hasRenderedFrame || activeSession == null
+                    || camera.getCameraProtocol() == CameraProtocol.MJPEG || nvrCommands.isShutdown()) return;
+            final int generation = streamGeneration.get();
+            final CameraProfile target = camera;
+            final Bitmap frame = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888);
+            motionBusy = true;
+            try {
+                PixelCopy.request(videoSurface, frame, result -> {
+                    if (result != PixelCopy.SUCCESS || generation != streamGeneration.get() || nvrCommands.isShutdown()) {
+                        frame.recycle();
+                        motionBusy = false;
+                        return;
+                    }
+                    nvrCommands.execute(() -> {
+                        try {
+                            if (generation != streamGeneration.get() || !prefs.isLiveMotionEnabled()) return;
+                            com.camlibre.app.nvr.LocalNvrEngine nvr =
+                                    com.camlibre.app.nvr.LocalNvrEngine.getInstance(getApplicationContext());
+                            if (eventRecorder == null) eventRecorder = new com.camlibre.app.ai.EventRecordingCoordinator(nvr, 65536);
+                            int expired = eventRecorder.tickPostEventExpirations(System.currentTimeMillis());
+                            if (expired > 0 && nvr.getActiveRecordingCount() == 0)
+                                com.camlibre.app.nvr.ForegroundRecordingService.stopServiceCleanly(getApplicationContext());
+                            com.camlibre.app.nvr.RecordingPolicyEngine.EnvironmentSignals env =
+                                    com.camlibre.app.nvr.LocalNvrEngine.readEnvironment(getApplicationContext());
+                            if (!com.camlibre.app.ai.SmartAlertManager.computeAdaptivePlan(env.thermalSeverity,
+                                    env.lowMemory, env.batteryPercent, env.charging, nvr.getActiveRecordingCount()).analysisAllowed) {
+                                eventRecorder.stopOwned(target.id, System.currentTimeMillis(), getApplicationContext());
+                                return;
+                            }
+                            int[] pixels = new int[96 * 54];
+                            frame.getPixels(pixels, 0, 96, 0, 0, 96, 54);
+                            byte[] luma = new byte[pixels.length];
+                            for (int i = 0; i < pixels.length; i++) {
+                                int rgb = pixels[i];
+                                luma[i] = (byte) (((rgb >> 16 & 255) * 77 + (rgb >> 8 & 255) * 150 + (rgb & 255) * 29) >> 8);
+                            }
+                            com.camlibre.app.ai.MotionDetector.MotionAnalysisResult event =
+                                    motionDetector.analyzeLumaFrame(target.id, luma, 96, 54, System.currentTimeMillis());
+                            if (event.event == null || generation != streamGeneration.get()) return;
+                            boolean existed = nvr.isRecording(target.id);
+                            boolean recorded = eventRecorder.onRealMotionEvent(target, event.event,
+                                    new com.camlibre.app.nvr.ai.Mission05Contracts.EventRecordingPolicy(true, 0, 15),
+                                    env, null);
+                            if (recorded && !existed && eventRecorder.ownsRecording(target.id)) {
+                                if (!com.camlibre.app.nvr.ForegroundRecordingService.startIfAuthorized(
+                                        getApplicationContext(), nvr.getActiveRecordingCount())) {
+                                    eventRecorder.stopOwned(target.id, System.currentTimeMillis(), getApplicationContext());
+                                } else {
+                                    mainHandler.post(() -> {
+                                        if (generation != streamGeneration.get()) return;
+                                        mainHandler.removeCallbacks(recordingTimerTick);
+                                        mainHandler.post(recordingTimerTick);
+                                    });
+                                }
+                            }
+                            if (motionDedup.evaluate(event.event, 15000, 30000).allowAlertNotification) {
+                                java.util.Calendar now = java.util.Calendar.getInstance();
+                                motionAlerts.dispatchLocalAlert(getApplicationContext(), event.event, target.name,
+                                        motionDetector.getZoneConfig(target.id),
+                                        now.get(java.util.Calendar.HOUR_OF_DAY)*60 + now.get(java.util.Calendar.MINUTE));
+                            }
+                        } catch (RuntimeException failure) {
+                            if (eventRecorder != null)
+                                eventRecorder.stopOwned(target.id, System.currentTimeMillis(), getApplicationContext());
+                        } finally {
+                            frame.recycle();
+                            motionBusy = false;
+                        }
+                    });
+                }, mainHandler);
+            } catch (RuntimeException unavailable) {
+                frame.recycle();
+                motionBusy = false;
+            }
+        }
+    };
+
 
     private final Runnable recordingTimerTick = new Runnable() {
         @Override
         public void run() {
-            CameraSession s = activeSession;
-            if (s != null && s.isRecording() && recordingStartMs > 0) {
-                long elapsed = System.currentTimeMillis() - recordingStartMs;
-                txtRecordingBadge.setText("● REC " + RecordingsRepository.formatDuration(elapsed));
+            com.camlibre.app.nvr.LocalNvrEngine.ActiveRecordingSession rec =
+                    com.camlibre.app.nvr.LocalNvrEngine.getInstance(StreamActivity.this)
+                            .getActiveSession(camera.id);
+            if (rec != null) {
+                boolean writing = rec.state == com.camlibre.app.nvr.RecordingState.RECORDING;
+                long elapsed = Math.max(0, System.currentTimeMillis() - rec.sessionStartMs);
+                txtRecordingBadge.setText(writing ? "● REC " + RecordingsRepository.formatDuration(elapsed)
+                        : getString(R.string.player_record_start) + "…");
                 txtRecordingBadge.setVisibility(View.VISIBLE);
                 mainHandler.postDelayed(this, 1000L);
             } else {
                 txtRecordingBadge.setVisibility(View.GONE);
+                btnRecord.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
             }
         }
     };
@@ -187,6 +282,7 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
         store = new CameraStore(this);
         previewCache = new PreviewCacheManager(this);
         connectionManager = CameraEngine.getInstance().getConnectionManager();
+        connectionManager.configureAccess(this);
 
         String camId = getIntent().getStringExtra(EXTRA_CAMERA_ID);
         java.util.ArrayList<String> incomingGroup = getIntent().getStringArrayListExtra(EXTRA_GROUP_CAMERA_IDS);
@@ -748,6 +844,7 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
         super.onDestroy();
         unregisterWifiMonitor();
         stopEverything(false);
+        nvrCommands.shutdown();
         mainHandler.removeCallbacksAndMessages(null);
     }
 
@@ -823,6 +920,8 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
                             txtLiveBadge.setVisibility(View.VISIBLE);
                             updateAspectRatio(width, height);
                             capturePreviewIfEnabled(null);
+                            mainHandler.removeCallbacks(motionTick);
+                            if (prefs.isLiveMotionEnabled()) mainHandler.post(motionTick);
                         });
                     }
 
@@ -928,10 +1027,25 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
 
     private void stopEverything(boolean exportActiveRecording) {
         streamGeneration.incrementAndGet();
+        mainHandler.removeCallbacks(motionTick);
+        if (camera != null && !nvrCommands.isShutdown()) {
+            String motionCamera = camera.id;
+            nvrCommands.execute(() -> {
+                if (eventRecorder != null) eventRecorder.stopOwned(motionCamera, System.currentTimeMillis(), getApplicationContext());
+                motionDetector.resetCamera(motionCamera);
+            });
+        }
         mainHandler.removeCallbacks(recordingTimerTick);
         recordingStartMs = 0L;
         if (txtRecordingBadge != null) txtRecordingBadge.setVisibility(View.GONE);
 
+        String nvrId = manualNvrCameraId;
+        manualNvrCameraId = null;
+        if (nvrId != null && !nvrCommands.isShutdown()) {
+            nvrCommands.execute(() -> com.camlibre.app.nvr.LocalNvrEngine.getInstance(getApplicationContext())
+                    .stopRecordingSession(nvrId, com.camlibre.app.nvr.RecordingState.TerminationReason.USER_STOPPED,
+                            System.currentTimeMillis(), getApplicationContext()));
+        }
         CameraSession s = activeSession;
         activeSession = null;
         if (s != null) {
@@ -1055,35 +1169,73 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void toggleRecording() {
-        CameraSession s = activeSession;
-        if (s == null) return;
-        if (s.isRecording()) {
-            mainHandler.removeCallbacks(recordingTimerTick);
-            recordingStartMs = 0L;
-            txtRecordingBadge.setVisibility(View.GONE);
-            btnRecord.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
-            HardwareVideoDecoder.RecordingResult res = s.stopRecording();
-            if (res != null && res.validMp4 && res.file != null) {
-                exportMp4ToGallery(res.file);
-            } else {
-                Toast.makeText(this, getString(R.string.player_recording_failed), Toast.LENGTH_LONG).show();
-            }
-        } else {
-            long free = RecordingsRepository.getAvailableDeviceBytes(this);
-            if (free >= 0 && free < 20L * 1024L * 1024L) {
-                Toast.makeText(this, getString(R.string.player_storage_low), Toast.LENGTH_LONG).show();
-                return;
-            }
-            File tempFile = new File(getCacheDir(), "camlibre_rec_" + System.currentTimeMillis() + ".mp4");
-            if (s.startRecording(tempFile)) {
-                recordingStartMs = System.currentTimeMillis();
-                btnRecord.setColorFilter(0xFFEF4444, PorterDuff.Mode.SRC_IN);
-                mainHandler.post(recordingTimerTick);
-                Toast.makeText(this, getString(R.string.player_recording_video_only), Toast.LENGTH_LONG).show();
-            } else {
-                Toast.makeText(this, getString(R.string.player_recording_failed), Toast.LENGTH_SHORT).show();
-            }
+        CameraSession current = activeSession;
+        if (current == null || camera == null || nvrCommandPending) return;
+        com.camlibre.app.nvr.LocalNvrEngine nvr =
+                com.camlibre.app.nvr.LocalNvrEngine.getInstance(getApplicationContext());
+        CameraProfile target = camera;
+        boolean stop = nvr.isRecording(target.id);
+        if (!stop && android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 991);
+            return;
         }
+        if (stop && prefs.isLiveMotionEnabled()) {
+            prefs.setLiveMotionEnabled(false);
+            mainHandler.removeCallbacks(motionTick);
+        }
+        int generation = streamGeneration.get();
+        nvrCommandPending = true;
+        btnRecord.setEnabled(false);
+        // Record only while this visible live session exists, until headless lifecycle is certified.
+        if (!stop) manualNvrCameraId = target.id;
+        nvrCommands.execute(() -> {
+            boolean ok = false;
+            try {
+                if (stop) {
+                    ok = nvr.stopRecordingSession(target.id,
+                            com.camlibre.app.nvr.RecordingState.TerminationReason.USER_STOPPED,
+                            System.currentTimeMillis(), getApplicationContext()).success;
+                } else if (generation == streamGeneration.get()) {
+                    nvr.refreshStoragePreferences(getApplicationContext());
+                    com.camlibre.app.nvr.RecordingPolicyEngine.PolicyDecision decision =
+                            nvr.startLiveOrHeadlessRecording(target, true, false,
+                                    com.camlibre.app.nvr.LocalNvrEngine.readEnvironment(getApplicationContext()),
+                                    null, "", System.currentTimeMillis(), getApplicationContext());
+                    ok = decision.action == com.camlibre.app.nvr.RecordingPolicyEngine.ConflictAction.START_NEW;
+                    if (ok && generation != streamGeneration.get()) {
+                        nvr.stopRecordingSession(target.id,
+                                com.camlibre.app.nvr.RecordingState.TerminationReason.USER_STOPPED,
+                                System.currentTimeMillis(), getApplicationContext());
+                        ok = false;
+                    }
+                }
+            } catch (RuntimeException failure) {
+                if (!stop && nvr.isRecording(target.id)) {
+                    nvr.stopRecordingSession(target.id,
+                            com.camlibre.app.nvr.RecordingState.TerminationReason.WRITE_ERROR,
+                            System.currentTimeMillis(), getApplicationContext());
+                }
+            } finally {
+                boolean success = ok;
+                mainHandler.post(() -> {
+                    nvrCommandPending = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    btnRecord.setEnabled(true);
+                    mainHandler.removeCallbacks(recordingTimerTick);
+                    if (!stop && success) {
+                        btnRecord.setColorFilter(0xFFEF4444, PorterDuff.Mode.SRC_IN);
+                        mainHandler.post(recordingTimerTick);
+                    } else {
+                        manualNvrCameraId = null;
+                        txtRecordingBadge.setVisibility(View.GONE);
+                        btnRecord.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
+                        Toast.makeText(this, getString(success ? R.string.player_recording_saved
+                                : R.string.player_recording_failed), Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        });
     }
 
     private void exportMp4ToGallery(File tempFile) {

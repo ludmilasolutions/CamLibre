@@ -377,6 +377,8 @@ public final class RecordingsSectionController {
         btnAdd.setLayoutParams(blp);
         bodyHost.addView(btnAdd);
 
+        bodyHost.addView(CamLibreComponents.createSecondaryButton(activity, palette,
+                activity.getString(R.string.nvr_mode_config), v -> chooseRecordingMode()));
         List<ScheduleRecord> schedules = nvrEngine.getIndexRepository().loadAllSchedules();
         if (schedules.isEmpty()) {
             bodyHost.addView(CamLibreComponents.createEmptyState(
@@ -399,7 +401,8 @@ public final class RecordingsSectionController {
                     v -> {
                         String[] actions = {
                                 s.enabled ? "Pausar programación" : "Activar programación",
-                                activity.getString(R.string.action_delete)
+                                activity.getString(R.string.action_delete),
+                                activity.getString(R.string.nvr_schedule_edit)
                         };
                         new AlertDialog.Builder(activity)
                                 .setTitle(window)
@@ -407,8 +410,16 @@ public final class RecordingsSectionController {
                                     if (which == 0) {
                                         s.enabled = !s.enabled;
                                         nvrEngine.getIndexRepository().upsertSchedule(s);
-                                    } else {
+                                        if (s.enabled) {
+                                            com.camlibre.app.nvr.RecordingPolicyEngine.CameraRecordingPolicy policy =
+                                                    nvrEngine.getIndexRepository().getPolicy(s.cameraId);
+                                            policy.mode = com.camlibre.app.nvr.RecordingPolicyEngine.RecordingMode.SCHEDULED;
+                                            nvrEngine.getIndexRepository().savePolicy(policy);
+                                        }
+                                    } else if (which == 1) {
                                         nvrEngine.getIndexRepository().deleteSchedule(s.scheduleId);
+                                    } else {
+                                        editSchedule(s, false);
                                     }
                                     renderActiveSubTab();
                                 })
@@ -502,6 +513,7 @@ public final class RecordingsSectionController {
                 .setTitle(activity.getString(R.string.nvr_storage_budget_label))
                 .setItems(labels, (d, which) -> {
                     prefs.setNvrStorageBudgetGb(gbs[which]);
+                    nvrEngine.refreshStoragePreferences(activity);
                     renderActiveSubTab();
                 })
                 .show();
@@ -518,6 +530,7 @@ public final class RecordingsSectionController {
                     if (chosen == RetentionPolicyManager.RetentionMode.NONE) {
                         prefs.setNvrRetentionMode(chosen);
                         prefs.setNvrRetentionAutoDeleteOptIn(false);
+                        nvrEngine.refreshStoragePreferences(activity);
                         renderActiveSubTab();
                     } else {
                         CamLibreComponents.showConfirmationDialog(
@@ -528,6 +541,7 @@ public final class RecordingsSectionController {
                                 () -> {
                                     prefs.setNvrRetentionMode(chosen);
                                     prefs.setNvrRetentionAutoDeleteOptIn(true);
+                                    nvrEngine.refreshStoragePreferences(activity);
                                     renderActiveSubTab();
                                 });
                     }
@@ -550,18 +564,83 @@ public final class RecordingsSectionController {
                     ScheduleRecord s = new ScheduleRecord();
                     s.cameraId = cam.id;
                     s.daysMask = RecordingScheduler.DAYS_ALL;
-                    s.startMinuteOfDay = 22 * 60; // 22:00 -> 06:00 default night window
+                    s.startMinuteOfDay = 22 * 60;
                     s.endMinuteOfDay = 6 * 60;
-                    s.enabled = true;
-                    List<String> conflicts = RecordingScheduler.findConflictingScheduleIds(
-                            s, nvrEngine.getIndexRepository().loadAllSchedules());
-                    nvrEngine.getIndexRepository().upsertSchedule(s);
-                    if (!conflicts.isEmpty()) {
-                        Toast.makeText(activity, activity.getString(R.string.nvr_schedule_conflict), Toast.LENGTH_LONG).show();
-                    }
-                    renderActiveSubTab();
+                    s.enabled = false;
+                    editSchedule(s, true);
                 })
                 .show();
+    }
+
+    private void chooseRecordingMode() {
+        List<CameraProfile> cameras = cameraStore.loadAll();
+        String[] names = new String[cameras.size()];
+        for (int i = 0; i < names.length; i++) names[i] = cameras.get(i).name;
+        new AlertDialog.Builder(activity).setTitle(R.string.nvr_mode_config)
+                .setItems(names, (d, index) -> {
+                    CameraProfile camera = cameras.get(index);
+                    String[] modes = {activity.getString(R.string.nvr_mode_manual),
+                            activity.getString(R.string.nvr_mode_continuous),
+                            activity.getString(R.string.nvr_tab_schedules)};
+                    new AlertDialog.Builder(activity).setTitle(R.string.nvr_mode_config)
+                            .setItems(modes, (dd, mode) -> {
+                                com.camlibre.app.nvr.RecordingPolicyEngine.CameraRecordingPolicy policy =
+                                        nvrEngine.getIndexRepository().getPolicy(camera.id);
+                                policy.mode = mode == 1 ? com.camlibre.app.nvr.RecordingPolicyEngine.RecordingMode.CONTINUOUS
+                                        : mode == 2 ? com.camlibre.app.nvr.RecordingPolicyEngine.RecordingMode.SCHEDULED
+                                        : com.camlibre.app.nvr.RecordingPolicyEngine.RecordingMode.MANUAL;
+                                nvrEngine.getIndexRepository().savePolicy(policy);
+                                if (mode != 0 && android.os.Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(
+                                        android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                                    activity.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 993);
+                                renderActiveSubTab();
+                            }).show();
+                }).show();
+    }
+
+    private void editSchedule(ScheduleRecord original, boolean newSchedule) {
+        // Keep persisted record untouched until the user confirms all settings.
+        boolean[] days = new boolean[7];
+        for (int i = 0; i < 7; i++) days[i] = (original.daysMask & (1 << i)) != 0;
+        String[] labels = new java.text.DateFormatSymbols().getShortWeekdays();
+        String[] weekdays = java.util.Arrays.copyOfRange(labels, 1, 8);
+        new AlertDialog.Builder(activity).setTitle(R.string.nvr_schedule_days)
+                .setMultiChoiceItems(weekdays, days, (d, i, checked) -> days[i] = checked)
+                .setNegativeButton(R.string.action_cancel, null)
+                .setPositiveButton(R.string.nvr_schedule_start, (d, w) -> {
+                    int mask = 0;
+                    for (int i = 0; i < 7; i++) if (days[i]) mask |= 1 << i;
+                    if (mask == 0) return;
+                    final int selectedDays = mask;
+                    android.app.TimePickerDialog start = new android.app.TimePickerDialog(activity,
+                            (v, hour, minute) -> {
+                                int from = hour * 60 + minute;
+                                android.app.TimePickerDialog end = new android.app.TimePickerDialog(activity,
+                                        (vv, h, m) -> {
+                                            int to = h * 60 + m;
+                                            if (from == to) return;
+                                            original.daysMask = selectedDays;
+                                            original.startMinuteOfDay = from;
+                                            original.endMinuteOfDay = to;
+                                            if (newSchedule) original.enabled = true;
+                                            nvrEngine.getIndexRepository().upsertSchedule(original);
+                                            if (original.enabled) {
+                                                if (android.os.Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(
+                                                        android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                                                    activity.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 993);
+                                                com.camlibre.app.nvr.RecordingPolicyEngine.CameraRecordingPolicy policy =
+                                                        nvrEngine.getIndexRepository().getPolicy(original.cameraId);
+                                                policy.mode = com.camlibre.app.nvr.RecordingPolicyEngine.RecordingMode.SCHEDULED;
+                                                nvrEngine.getIndexRepository().savePolicy(policy);
+                                            }
+                                            renderActiveSubTab();
+                                        }, original.endMinuteOfDay / 60, original.endMinuteOfDay % 60, true);
+                                end.setTitle(R.string.nvr_schedule_end);
+                                end.show();
+                            }, original.startMinuteOfDay / 60, original.startMinuteOfDay % 60, true);
+                    start.setTitle(R.string.nvr_schedule_start);
+                    start.show();
+                }).show();
     }
 
     private void openSegmentInPlayback(SegmentRecord seg) {

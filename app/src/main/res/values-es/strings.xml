@@ -360,7 +360,7 @@
     <string name="nvr_schedule_add">+ Nueva programación</string>
     <string name="nvr_schedule_empty">Todavía no hay programaciones de grabación configuradas.</string>
     <string name="nvr_schedule_conflict">Atención: esta programación se superpone con otra en la misma cámara.</string>
-    <string name="nvr_schedule_android_note">Las políticas de batería y segundo plano de Android pueden retrasar u omitir inicios automáticos.</string>
+    <string name="nvr_schedule_android_note">Las programaciones se evalúan con la pantalla principal desbloqueada y visible; la grabación desatendida no está certificada.</string>
 
     <string name="nvr_protected_empty">Todavía no hay grabaciones protegidas ni marcadores.</string>
     <string name="nvr_protect_action">Proteger grabación</string>
@@ -388,4 +388,23 @@
     <string name="playback_exported">Exportado con seguridad en %1$s</string>
     <string name="playback_video_only">Solo video (sin pista de audio)</string>
     <string name="playback_multi_note">La reproducción histórica multicámara respeta los límites del Smart Resource Manager.</string>
+    <string name="nvr_schedule_edit">Editar programación</string>
+    <string name="nvr_schedule_days">Días de grabación</string>
+    <string name="nvr_schedule_start">Hora de inicio</string>
+    <string name="nvr_schedule_end">Hora de finalización</string>
+    <string name="backup_export">Exportar configuración cifrada</string>
+    <string name="backup_import">Importar configuración cifrada</string>
+    <string name="backup_passphrase">Contraseña (al menos 8 caracteres)</string>
+    <string name="backup_export_note">Incluye credenciales dentro de un archivo cifrado, no grabaciones. Guardá la contraseña en un lugar seguro.</string>
+    <string name="backup_import_note">Solo se importarán identificadores nuevos tras confirmar. Los perfiles existentes se conservan.</string>
+    <string name="backup_preview">Perfiles nuevos: %1$d. Identificadores existentes o duplicados omitidos: %2$d. ¿Importar los nuevos?</string>
+    <string name="backup_success">Operación de configuración completada.</string>
+    <string name="backup_failed">No se pudo completar la operación de configuración. No se sobrescribieron perfiles intencionalmente.</string>
+    <string name="remote_access_opt_in">Acceso remoto</string>
+    <string name="remote_access_opt_in_note">Solo VPN privada autorizada existente o endpoints TLS. Sin video público sin cifrar. Aplica a conexiones nuevas.</string>
+    <string name="live_motion_opt_in">Análisis de movimiento en vivo</string>
+    <string name="live_motion_opt_in_note">Graba clips por movimiento y emite alertas locales solo con la vista en vivo compatible visible. Sin buffer previo ni identificación facial.</string>
+    <string name="nvr_mode_config">Modo de grabación por cámara</string>
+    <string name="nvr_mode_manual">Solo manual</string>
+    <string name="nvr_mode_continuous">Continua con pantalla principal visible</string>
 </resources>

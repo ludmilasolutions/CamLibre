@@ -360,7 +360,7 @@
     <string name="nvr_schedule_add">+ New schedule</string>
     <string name="nvr_schedule_empty">No recording schedules configured yet.</string>
     <string name="nvr_schedule_conflict">Warning: this schedule overlaps an existing schedule on the same camera.</string>
-    <string name="nvr_schedule_android_note">Android battery/background policies may delay or block unattended starts.</string>
+    <string name="nvr_schedule_android_note">Schedules are evaluated only while the unlocked main screen is visible; unattended recording is not certified.</string>
 
     <string name="nvr_protected_empty">No protected recordings or bookmarks yet.</string>
     <string name="nvr_protect_action">Protect recording</string>
@@ -388,4 +388,23 @@
     <string name="playback_exported">Exported safely to %1$s</string>
     <string name="playback_video_only">Video only (no audio track)</string>
     <string name="playback_multi_note">Multi-camera historical playback respects Smart Resource Manager limits.</string>
+    <string name="nvr_schedule_edit">Edit schedule</string>
+    <string name="nvr_schedule_days">Recording days</string>
+    <string name="nvr_schedule_start">Start time</string>
+    <string name="nvr_schedule_end">End time</string>
+    <string name="backup_export">Export encrypted configuration</string>
+    <string name="backup_import">Import encrypted configuration</string>
+    <string name="backup_passphrase">Passphrase (at least 8 characters)</string>
+    <string name="backup_export_note">Includes camera credentials inside an encrypted file, not recordings. Keep the passphrase safe.</string>
+    <string name="backup_import_note">Only new camera IDs are imported after confirmation. Existing profiles are preserved.</string>
+    <string name="backup_preview">New profiles: %1$d. Existing or duplicate IDs skipped: %2$d. Import new profiles?</string>
+    <string name="backup_success">Configuration operation completed.</string>
+    <string name="backup_failed">Configuration operation failed. Existing profiles were not intentionally overwritten.</string>
+    <string name="remote_access_opt_in">Remote access</string>
+    <string name="remote_access_opt_in_note">Existing authorized private VPN or TLS endpoints only. No public unencrypted streams. Applies to new connections.</string>
+    <string name="live_motion_opt_in">Live motion analysis</string>
+    <string name="live_motion_opt_in_note">Record motion clips and send local alerts only while the supported live view is visible. No pre-event buffer or facial identification.</string>
+    <string name="nvr_mode_config">Recording mode by camera</string>
+    <string name="nvr_mode_manual">Manual only</string>
+    <string name="nvr_mode_continuous">Continuous while main screen is visible</string>
 </resources>

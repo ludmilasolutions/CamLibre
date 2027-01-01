@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   verify-and-build:
-    name: Security Scan, 116 QA Suites & Android APK Build (v2.0.0 RC)
+    name: Security Scan, 119 QA Suites & Android APK Build (v2.0.0 RC)
     runs-on: ubuntu-latest
 
     steps:
@@ -34,7 +34,7 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0" >/dev/null
 
-      - name: Run full QA suite (secret scan, static check, 116 tests, debug APK)
+      - name: Run full QA suite (secret scan, static check, 119 tests, debug APK)
         run: |
           chmod +x build.sh scripts/run-qa.sh scripts/android-runtime-validate.sh
           ./scripts/run-qa.sh

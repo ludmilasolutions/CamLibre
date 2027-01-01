@@ -210,6 +210,28 @@ public class SettingsSectionController {
                         .setPositiveButton(activity.getString(R.string.action_close), null)
                         .show()));
 
+        if (activity instanceof MainActivity) {
+            root.addView(CamLibreComponents.createSettingsRow(activity, palette,
+                    activity.getString(R.string.backup_export), null, null,
+                    v -> ((MainActivity) activity).chooseConfigBackup(true)));
+            root.addView(CamLibreComponents.createSettingsRow(activity, palette,
+                    activity.getString(R.string.backup_import), null, null,
+                    v -> ((MainActivity) activity).chooseConfigBackup(false)));
+        }
+
+        root.addView(CamLibreComponents.createSettingsToggleRow(activity, palette,
+                activity.getString(R.string.remote_access_opt_in), activity.getString(R.string.remote_access_opt_in_note),
+                prefs.isRemoteAccessEnabled(), prefs::setRemoteAccessEnabled));
+        root.addView(CamLibreComponents.createSettingsToggleRow(activity, palette,
+                activity.getString(R.string.live_motion_opt_in), activity.getString(R.string.live_motion_opt_in_note),
+                prefs.isLiveMotionEnabled(), enabled -> {
+                    prefs.setLiveMotionEnabled(enabled);
+                    if (enabled && android.os.Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(
+                            android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        activity.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 992);
+                    }
+                }));
+
         // 5. Diagnostics & Tools
         root.addView(CamLibreComponents.createSettingsSectionHeader(
                 activity, palette, activity.getString(R.string.settings_section_diagnostics)));
@@ -221,7 +243,7 @@ public class SettingsSectionController {
                     com.camlibre.app.nvr.LocalNvrEngine nvr = com.camlibre.app.nvr.LocalNvrEngine.getInstance(activity);
                     String nvrBlock = nvr != null ? ("\n" + nvr.buildSanitizedNvrDiagnosticSummary()) : "";
                     String report = "=== CAMLIBRE HARDWARE VALIDATION REPORT 3.0 (SANITIZADO) ===\n"
-                            + "Versión CamLibre: " + SessionDiagnostics.APP_VERSION + " (build 10)\n"
+                            + "Versión CamLibre: " + SessionDiagnostics.APP_VERSION + " (build 11)\n"
                             + devSnap.toSanitizedSummary(devTier) + "\n"
                             + "Perfil operativo: " + prefs.getOperatingProfile().name() + "\n"
                             + "Sesiones activas: " + CameraEngine.getInstance().getConnectionManager().getActiveSessionCount() + "\n"

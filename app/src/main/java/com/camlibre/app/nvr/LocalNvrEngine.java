@@ -70,6 +70,7 @@ public final class LocalNvrEngine {
         public volatile long sessionStartMs;
         public volatile long totalSessionBytes;
         public volatile int completedSegmentsCount;
+        volatile long nextStorageCheckMs;
         public volatile boolean explicitUserStopped = false;
         public volatile boolean ownsHeadlessStream = false;
 
@@ -99,7 +100,18 @@ public final class LocalNvrEngine {
     private final File exportsDir;
 
     private final Map<String, ActiveRecordingSession> activeSessions = new ConcurrentHashMap<>();
-    private final Set<String> exportingSegmentIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Map<String, Integer> pinnedSegmentRefs = new ConcurrentHashMap<>();
+    private final Object retentionGate = new Object();
+    public void pinSegment(String segmentId) {
+        if (segmentId == null || segmentId.isEmpty()) return;
+        synchronized (retentionGate) { pinnedSegmentRefs.merge(segmentId, 1, Integer::sum); }
+    }
+    public void unpinSegment(String segmentId) {
+        if (segmentId == null) return;
+        synchronized (retentionGate) {
+            pinnedSegmentRefs.computeIfPresent(segmentId, (id, count) -> count <= 1 ? null : count - 1);
+        }
+    }
     private final ExecutorService diskIoExecutor = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "CamLibre-NvrDiskIO");
         t.setDaemon(true);
@@ -112,6 +124,22 @@ public final class LocalNvrEngine {
             new RetentionPolicyManager.RetentionConfig(RetentionPolicyManager.RetentionMode.NONE, false, 7,
                     StorageBudgetManager.DEFAULT_BUDGET_BYTES);
     private volatile CameraConnectionManager boundConnectionManager;
+    private volatile Context applicationContext;
+
+    public void refreshStoragePreferences(Context context) {
+        com.camlibre.app.storage.AppPreferences prefs = new com.camlibre.app.storage.AppPreferences(context);
+        setRetentionConfig(new RetentionPolicyManager.RetentionConfig(
+                prefs.getNvrRetentionMode(), prefs.isNvrRetentionAutoDeleteOptIn(),
+                prefs.getNvrRetentionCustomDays(), prefs.getNvrStorageBudgetGb() * StorageBudgetManager.GB));
+    }
+
+    public static EnvironmentSignals readEnvironment(Context context) {
+        com.camlibre.app.resources.DeviceCapabilityProfiler.DeviceSnapshot d =
+                com.camlibre.app.resources.DeviceCapabilityProfiler.profileDevice(context);
+        return new EnvironmentSignals(d.charging, d.batteryPercent, d.thermalStatus, d.lowMemory,
+                d.unmeteredLocalNetwork, StorageBudgetManager.getRecordingsRootDir(context).getUsableSpace()
+                        > StorageBudgetManager.MIN_RESERVED_FREE_BYTES, false);
+    }
 
     public static synchronized LocalNvrEngine getInstance(Context context) {
         if (singleton == null && context != null) {
@@ -121,6 +149,8 @@ public final class LocalNvrEngine {
                     StorageBudgetManager.getRecordingsRootDir(appCtx),
                     StorageBudgetManager.getTempRecordingsDir(appCtx),
                     StorageBudgetManager.getExportsDir(appCtx));
+            eng.applicationContext = appCtx;
+            eng.refreshStoragePreferences(appCtx);
             eng.attachToConnectionManager(CameraEngine.getInstance().getConnectionManager());
             singleton = eng;
         }
@@ -217,8 +247,9 @@ public final class LocalNvrEngine {
      */
     public boolean ensureStorageBudgetAvailable(long nowMs) {
         RetentionPolicyManager.RetentionConfig cfg = this.activeRetentionConfig;
+        if (applicationContext != null && recordingsRootDir.getUsableSpace() <= StorageBudgetManager.MIN_RESERVED_FREE_BYTES) return false;
         if (cfg == null || cfg.maxStorageBytes <= 0L) return true;
-        long used = StorageBudgetManager.computeDirectoryBytes(recordingsRootDir);
+        long used = StorageBudgetManager.computeDirectoryBytes(recordingsRootDir) + StorageBudgetManager.computeDirectoryBytes(tempDir);
         if (used < cfg.maxStorageBytes) return true;
         RetentionPolicyManager.RetentionResult res = runRetentionEnforcement(cfg, nowMs);
         return !res.shouldPauseNewRecordings;
@@ -236,6 +267,10 @@ public final class LocalNvrEngine {
                                                        String sourceAudioCodec,
                                                        long nowMs,
                                                        Context optionalContext) {
+        if (boundConnectionManager != null && !boundConnectionManager.isProfileAllowed(camera)) {
+            return new PolicyDecision(ConflictAction.DENY_BLOCKED, RecordingMode.DISABLED,
+                    RecordingState.TerminationReason.NETWORK_LOST, "Endpoint remoto no autorizado");
+        }
         PolicyDecision decision = startRecordingSession(
                 camera, manualRequested, scheduleActiveNow, env, customSink, sourceAudioCodec, nowMs);
         if (decision.action == ConflictAction.START_NEW) {
@@ -244,17 +279,26 @@ public final class LocalNvrEngine {
             if (cm != null && s != null) {
                 boolean hadExisting = cm.getActiveSession(camera.id) != null
                         && !cm.getActiveSession(camera.id).isClosed();
-                CameraSession cs = cm.openOrReuseHeadlessSession(camera, s.policy.preferHdQuality, null);
-                s.ownsHeadlessStream = !hadExisting && cs != null;
+                try {
+                    CameraSession cs = cm.openOrReuseHeadlessSession(camera, s.policy.preferHdQuality, null);
+                    s.ownsHeadlessStream = !hadExisting && cs != null;
+                } catch (RuntimeException failure) {
+                    stopRecordingSession(camera.id, RecordingState.TerminationReason.NETWORK_LOST, nowMs);
+                    return new PolicyDecision(ConflictAction.DENY_BLOCKED, decision.effectiveMode,
+                            RecordingState.TerminationReason.NETWORK_LOST, "No se pudo abrir el stream de grabación");
+                }
             }
-            if (optionalContext != null) {
-                ForegroundRecordingService.startIfAuthorized(optionalContext, activeSessions.size());
+            if (optionalContext != null && !ForegroundRecordingService.startIfAuthorized(optionalContext, activeSessions.size())) {
+                stopRecordingSession(camera.id, RecordingState.TerminationReason.APP_BACKGROUND_RESTRICTED, nowMs);
+                return new PolicyDecision(ConflictAction.DENY_BLOCKED, decision.effectiveMode,
+                        RecordingState.TerminationReason.APP_BACKGROUND_RESTRICTED,
+                        "Android no permitió iniciar el servicio de grabación.");
             }
         }
         return decision;
     }
 
-    public PolicyDecision startRecordingSession(CameraProfile camera,
+    public synchronized PolicyDecision startRecordingSession(CameraProfile camera,
                                                 boolean manualRequested,
                                                 boolean scheduleActiveNow,
                                                 EnvironmentSignals env,
@@ -340,8 +384,13 @@ public final class LocalNvrEngine {
                 PolicyDecision dec = startLiveOrHeadlessRecording(
                         cam, false, anyScheduleActive, env, optionalTestSink, "", nowMs, optionalContext);
                 if (dec.action == ConflictAction.START_NEW) startedCount++;
-            } else if (!shouldBeAutoRecording && active != null && active.mode == RecordingMode.SCHEDULED) {
-                stopRecordingSession(cam.id, RecordingState.TerminationReason.SCHEDULE_ENDED, nowMs, optionalContext);
+            } else if (active != null && active.mode != RecordingMode.MANUAL) {
+                PolicyDecision continuation = policyEngine.evaluate(pol, true, active.mode, false, anyScheduleActive, env);
+                if (!shouldBeAutoRecording || continuation.action == ConflictAction.STOP_FOR_SAFETY
+                        || continuation.action == ConflictAction.DENY_BLOCKED) {
+                    stopRecordingSession(cam.id, continuation.stopReason == RecordingState.TerminationReason.NONE
+                            ? RecordingState.TerminationReason.SCHEDULE_ENDED : continuation.stopReason, nowMs, optionalContext);
+                }
             }
         }
         return startedCount;
@@ -356,13 +405,19 @@ public final class LocalNvrEngine {
         ActiveRecordingSession session = activeSessions.get(cameraId);
         if (session == null || !session.state.isActiveRecording()) return false;
         synchronized (session.writeLock) {
-            if (!session.state.isActiveRecording()) return false;
+            if (activeSessions.get(cameraId) != session || !session.state.isActiveRecording()) return false;
             try {
+                if (applicationContext != null && (recordingsRootDir.getUsableSpace() <= StorageBudgetManager.MIN_RESERVED_FREE_BYTES
+                        || (nowMs >= session.nextStorageCheckMs && !ensureStorageBudgetAvailable(nowMs)))) {
+                    stopRecordingSession(cameraId, RecordingState.TerminationReason.STORAGE_LOW, nowMs, applicationContext);
+                    return false;
+                }
+                if (nowMs >= session.nextStorageCheckMs) session.nextStorageCheckMs = nowMs + 5000;
                 SegmentWriter.WriteOutcome out = session.writer.writeAccessUnit(annexB, hevcHint, ptsUs, nowMs);
                 if (out.rotationNeeded) {
                     rotateSegmentInternal(session, out.rotationReason, nowMs);
                     if (!ensureStorageBudgetAvailable(nowMs)) {
-                        stopRecordingSession(cameraId, RecordingState.TerminationReason.STORAGE_LOW, nowMs);
+                        stopRecordingSession(cameraId, RecordingState.TerminationReason.STORAGE_LOW, nowMs, applicationContext);
                         return false;
                     }
                     SegmentWriter.WriteOutcome retry = session.writer.writeAccessUnit(annexB, hevcHint, ptsUs, nowMs);
@@ -375,7 +430,7 @@ public final class LocalNvrEngine {
                 return out.frameWritten;
             } catch (IOException e) {
                 indexRepo.recordHealthEvent(cameraId, "ERROR", "Error de escritura en segmento: " + e.getMessage());
-                stopRecordingSession(cameraId, RecordingState.TerminationReason.WRITE_ERROR, nowMs);
+                stopRecordingSession(cameraId, RecordingState.TerminationReason.WRITE_ERROR, nowMs, applicationContext);
                 return false;
             }
         }
@@ -398,6 +453,17 @@ public final class LocalNvrEngine {
         }
         if (reason == RecordingState.TerminationReason.USER_STOPPED) {
             session.explicitUserStopped = true;
+            if (session.mode != RecordingMode.MANUAL) {
+                CameraRecordingPolicy persisted = indexRepo.getPolicy(cameraId);
+                persisted.mode = RecordingMode.MANUAL;
+                indexRepo.savePolicy(persisted);
+                for (ScheduleRecord schedule : indexRepo.loadAllSchedules()) {
+                    if (cameraId.equals(schedule.cameraId) && schedule.enabled) {
+                        schedule.enabled = false;
+                        indexRepo.upsertSchedule(schedule);
+                    }
+                }
+            }
         }
         SegmentFinalizer.FinalizeResult res;
         synchronized (session.writeLock) {
@@ -434,16 +500,18 @@ public final class LocalNvrEngine {
 
     public RetentionPolicyManager.RetentionResult runRetentionEnforcement(RetentionPolicyManager.RetentionConfig config,
                                                                           long nowMs) {
-        Set<String> pinned = new HashSet<>(exportingSegmentIds);
-        for (ActiveRecordingSession s : activeSessions.values()) {
-            if (s.currentSegment != null) pinned.add(s.currentSegment.segmentId);
+        synchronized (retentionGate) {
+            Set<String> pinned = new HashSet<>(pinnedSegmentRefs.keySet());
+            for (ActiveRecordingSession s : activeSessions.values()) {
+                if (s.currentSegment != null) pinned.add(s.currentSegment.segmentId);
+            }
+            long used = StorageBudgetManager.computeDirectoryBytes(recordingsRootDir) + StorageBudgetManager.computeDirectoryBytes(tempDir);
+            return retentionManager.enforcePolicy(config, recordingsRootDir, used, nowMs, pinned);
         }
-        long used = StorageBudgetManager.computeDirectoryBytes(recordingsRootDir);
-        return retentionManager.enforcePolicy(config, recordingsRootDir, used, nowMs, pinned);
     }
 
     public Set<String> getActiveSegmentIds() {
-        Set<String> ids = new HashSet<>(exportingSegmentIds);
+        Set<String> ids = new HashSet<>(pinnedSegmentRefs.keySet());
         for (ActiveRecordingSession s : activeSessions.values()) {
             if (s.currentSegment != null) ids.add(s.currentSegment.segmentId);
         }

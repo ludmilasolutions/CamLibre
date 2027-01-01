@@ -99,6 +99,11 @@ public class AppPreferences {
         this.backend = backend;
     }
 
+    public boolean isRemoteAccessEnabled() { return backend.getBoolean("remote_access_opt_in", false); }
+    public void setRemoteAccessEnabled(boolean enabled) { backend.putBoolean("remote_access_opt_in", enabled); }
+    public boolean isLiveMotionEnabled() { return backend.getBoolean("live_motion_opt_in", false); }
+    public void setLiveMotionEnabled(boolean enabled) { backend.putBoolean("live_motion_opt_in", enabled); }
+
     public ThemeMode getThemeMode() { return ThemeMode.fromString(backend.getString(KEY_THEME, "DARK")); }
     public void setThemeMode(ThemeMode mode) { backend.putString(KEY_THEME, (mode != null ? mode : ThemeMode.DARK).name()); }
 

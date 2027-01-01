@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private AppPreferences prefs;
     private Palette palette;
     private CameraStore store;
+    private ConfigBackupController backupController;
     private PreviewCacheManager previewCache;
     private com.camlibre.app.multicam.MonitoringGroupRepository groupRepo;
     private MonitoringSectionController monitoringController;
@@ -78,6 +79,52 @@ public class MainActivity extends Activity {
     private String locationFilter = CameraOrganizer.FILTER_ALL;
     private boolean searchVisible = false;
     private boolean appUnlocked = false;
+    private volatile boolean scheduleVisible;
+    private final java.util.concurrent.ScheduledExecutorService scheduleExecutor =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+    private java.util.concurrent.ScheduledFuture<?> scheduleTask;
+
+    private void tickSchedules() {
+        if (!scheduleVisible) return;
+        try {
+            com.camlibre.app.nvr.LocalNvrEngine nvr =
+                    com.camlibre.app.nvr.LocalNvrEngine.getInstance(getApplicationContext());
+            nvr.refreshStoragePreferences(getApplicationContext());
+            nvr.evaluateSchedulesTick(store.loadAll(),
+                    com.camlibre.app.nvr.LocalNvrEngine.readEnvironment(getApplicationContext()),
+                    System.currentTimeMillis(), java.util.TimeZone.getDefault(), false,
+                    null, getApplicationContext());
+        } catch (RuntimeException e) {
+            android.util.Log.w("CamLibre", "Schedule evaluation failed");
+        }
+    }
+
+    private void resumeSchedules() {
+        if (prefs.isAppLockEnabled() && !appUnlocked) return;
+        scheduleVisible = true;
+        if (scheduleTask == null || scheduleTask.isCancelled()) {
+            scheduleTask = scheduleExecutor.scheduleWithFixedDelay(this::tickSchedules,
+                    0L, 15L, java.util.concurrent.TimeUnit.SECONDS);
+        }
+    }
+
+    private void pauseSchedules() {
+        scheduleVisible = false;
+        if (scheduleTask != null) scheduleTask.cancel(false);
+        if (scheduleExecutor.isShutdown()) return;
+        scheduleExecutor.execute(() -> {
+            com.camlibre.app.nvr.LocalNvrEngine nvr =
+                    com.camlibre.app.nvr.LocalNvrEngine.getInstance(getApplicationContext());
+            for (com.camlibre.app.nvr.LocalNvrEngine.ActiveRecordingSession session : nvr.getAllActiveSessions()) {
+                if (session.mode != com.camlibre.app.nvr.RecordingPolicyEngine.RecordingMode.MANUAL) {
+                    nvr.stopRecordingSession(session.camera.id,
+                            com.camlibre.app.nvr.RecordingState.TerminationReason.APP_BACKGROUND_RESTRICTED,
+                            System.currentTimeMillis(), getApplicationContext());
+                }
+            }
+        });
+    }
+
 
     private final ExecutorService snapshotExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "CamLibre-SnapRefresh");
@@ -100,7 +147,9 @@ public class MainActivity extends Activity {
             appUnlocked = savedInstanceState.getBoolean(STATE_UNLOCKED, false);
         }
 
+        CameraEngine.getInstance().getConnectionManager().configureAccess(this);
         store = new CameraStore(this);
+        backupController = new ConfigBackupController(this, store);
         previewCache = new PreviewCacheManager(this);
         groupRepo = new com.camlibre.app.multicam.MonitoringGroupRepository(this);
         monitoringController = new MonitoringSectionController(this, palette, prefs, store, previewCache, groupRepo);
@@ -128,7 +177,14 @@ public class MainActivity extends Activity {
         AppLockManager.applyRecentsPrivacyFlag(this, prefs.isAppLockEnabled());
         if (!prefs.isAppLockEnabled() || appUnlocked) {
             renderActiveTab();
+            resumeSchedules();
         }
+    }
+
+    @Override
+    protected void onPause() {
+        pauseSchedules();
+        super.onPause();
     }
 
     @Override
@@ -150,9 +206,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        pauseSchedules();
+        scheduleExecutor.shutdown();
         snapshotExecutor.shutdownNow();
+        if (backupController != null) backupController.shutdown();
         if (monitoringController != null) monitoringController.shutdown();
         if (recordingsController != null) recordingsController.shutdown();
+    }
+
+    void chooseConfigBackup(boolean export) {
+        if (backupController != null && (!prefs.isAppLockEnabled() || appUnlocked)) backupController.choose(export);
     }
 
     public void refreshCurrentTabFromChild() {
@@ -163,6 +226,7 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (backupController != null && backupController.handleResult(requestCode, resultCode, data)) return;
         if (requestCode == AppLockManager.REQ_DEVICE_CREDENTIAL) {
             if (resultCode == RESULT_OK) {
                 unlockAppUi();
@@ -663,6 +727,7 @@ public class MainActivity extends Activity {
 
     private void unlockAppUi() {
         appUnlocked = true;
+        resumeSchedules();
         if (lockOverlay != null) {
             rootFrame.removeView(lockOverlay);
             lockOverlay = null;
