@@ -33,6 +33,32 @@ public class CameraConnectionManager {
     private final Map<String, CameraSession> activeSessions = new ConcurrentHashMap<>();
     private volatile GlobalEncodedFrameListener globalFrameListener;
 
+    private volatile android.content.Context accessContext;
+
+    public void configureAccess(android.content.Context context) {
+        accessContext = context == null ? null : context.getApplicationContext();
+    }
+
+    public boolean isProfileAllowed(CameraProfile profile) {
+        if (profile == null) return false;
+        android.content.Context ctx = accessContext;
+        boolean remote = ctx != null && new com.camlibre.app.storage.AppPreferences(ctx).isRemoteAccessEnabled();
+        boolean vpn = ctx != null && com.camlibre.app.remote.RemoteAccessManager.isAndroidVpnActive(ctx);
+        String[] urls = {profile.streamUrl, profile.secondaryStreamUrl, profile.onvifEndpoint, profile.snapshotUrl};
+        for (String url : urls) {
+            if (!com.camlibre.app.remote.RemoteAccessManager.isAuthorizedEndpoint(url, vpn, remote)) return false;
+        }
+        // V380 and fallback endpoints use bare IP/host with unencrypted LAN protocol.
+        if (profile.ip != null && !profile.ip.trim().isEmpty()) {
+            String host = profile.ip.trim();
+            if (!com.camlibre.app.security.UrlSanitizer.isPrivateLanHost(host)
+                    && !(remote && vpn && com.camlibre.app.remote.RemoteAccessManager.isPrivateVpnOverlayHost(host))
+                    && (profile.streamUrl == null || profile.streamUrl.isEmpty()
+                    || profile.getCameraProtocol() == CameraProtocol.V380)) return false;
+        }
+        return true;
+    }
+
     public CameraConnectionManager(CameraProfileRegistry registry) {
         this.registry = registry;
     }
@@ -87,6 +113,9 @@ public class CameraConnectionManager {
      * protocol if any candidate returns AUTH_FAILED or CERTIFICATE_ERROR.
      */
     public ProbeResult probeSmart(CameraProfile profile, int timeoutMs) {
+        if (!isProfileAllowed(profile)) {
+            return ProbeResult.fail(CameraProtocol.RTSP, CameraError.of(CameraError.Code.UNAUTHORIZED_ENDPOINT, "Remote access policy"));
+        }
         List<CameraProtocol> candidates = buildCandidateOrder(profile);
         if (candidates.isEmpty()) {
             return ProbeResult.fail(CameraProtocol.RTSP,
@@ -131,7 +160,8 @@ public class CameraConnectionManager {
         CameraSession session = new CameraSession(profile, chosen, adapter, surface, preferMainStream, callback);
         attachTap(profile.id, session);
         activeSessions.put(profile.id, session);
-        session.start();
+        if (isProfileAllowed(profile)) session.start();
+        else session.rejectUnauthorizedEndpoint();
         return session;
     }
 

@@ -32,14 +32,14 @@ fi
 echo "[OK] build.sh --mode release rechaza correctamente firmas sin credenciales explícitas."
 
 echo ""
-echo "=== [QA 4/5] Compilación y ejecución de 116 suites QA (22 M00 + 16 M01 + 12 M02 + 16 M03 + 20 M04 + 8 M04.1 + 8 M05 + 8 M06 + 6 M07) ==="
+echo "=== [QA 4/5] Compilación y ejecución de 119 suites QA (3 final + 22 M00 + 16 M01 + 12 M02 + 16 M03 + 20 M04 + 8 M04.1 + 8 M05 + 8 M06 + 6 M07) ==="
 rm -rf build/test_stubs build/test_obj
 mkdir -p build/test_stubs build/test_obj
 javac --release 11 -d build/test_stubs tests/stubs/org/json/*.java
 javac --release 11 -Xlint:all,-serial \
   -cp "build/test_stubs:$ANDROID_JAR:build/obj" \
   -d build/test_obj \
-  tests/lab/*.java tests/ProtocolUnitTests.java tests/Mission01EngineTests.java tests/Mission02UiUxTests.java tests/Mission03MultiCamTests.java tests/Mission04NvrTests.java tests/Mission041IntegrationTests.java tests/Mission05LocalAiTests.java tests/Mission06RemoteAccessTests.java tests/Mission07ReleaseCertTests.java
+  tests/lab/*.java tests/ProtocolUnitTests.java tests/Mission01EngineTests.java tests/Mission02UiUxTests.java tests/Mission03MultiCamTests.java tests/Mission04NvrTests.java tests/Mission041IntegrationTests.java tests/Mission05LocalAiTests.java tests/Mission06RemoteAccessTests.java tests/Mission07ReleaseCertTests.java tests/FinalIntegrationTests.java
 echo "--- Mission 00 Regression Suite (22 suites) ---"
 java -cp "build/test_stubs:build/test_obj:build/obj:$ANDROID_JAR" ProtocolUnitTests
 echo ""
@@ -67,6 +67,8 @@ echo ""
 echo "--- Mission 07 v2.0.0 RC Release Certification & Documentation Audit Suite (6 suites) ---"
 java -cp "build/test_stubs:build/test_obj:build/obj:$ANDROID_JAR" Mission07ReleaseCertTests
 
+echo ""
+java -cp "build/test_stubs:build/test_obj:build/obj:$ANDROID_JAR" FinalIntegrationTests
 echo ""
 echo "=== [QA 5/5] Verificación de metadatos del APK con aapt2 ==="
 "$SDK_ROOT/build-tools/35.0.0/aapt2" dump badging build/apk/CamLibre-v2.0.0-debug.apk | head -n 30

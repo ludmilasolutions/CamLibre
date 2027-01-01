@@ -111,6 +111,12 @@ public class CameraSession {
         });
     }
 
+    void rejectUnauthorizedEndpoint() {
+        CameraError error = CameraError.of(CameraError.Code.UNAUTHORIZED_ENDPOINT, "Remote access policy");
+        stateMachine.transition(ConnectionState.ERROR, error.userMessage);
+        if (callback != null) callback.onError(error);
+    }
+
     public synchronized void start() {
         if (closed.get() || streamHandle != null) return;
         stateMachine.transition(ConnectionState.CONNECTING, "Iniciando " + activeProtocol.displayName);

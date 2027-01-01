@@ -120,13 +120,14 @@ public final class RemoteAccessManager {
         if (host == null || host.isEmpty()) return false;
         String h = host.trim().toLowerCase(Locale.US);
         if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
-        if (h.startsWith("fc") || h.startsWith("fd")) return true; // IPv6 ULA
+        if (h.contains(":") && (h.startsWith("fc") || h.startsWith("fd"))) return true; // IPv6 ULA
         String[] parts = h.split("\\.");
         if (parts.length == 4) {
             try {
                 int a = Integer.parseInt(parts[0]);
                 int b = Integer.parseInt(parts[1]);
-                if (a == 100 && b >= 64 && b <= 127) return true; // RFC 6598 Tailscale/VPN CGNAT overlay
+                int c = Integer.parseInt(parts[2]), d = Integer.parseInt(parts[3]);
+                if (a == 100 && b >= 64 && b <= 127 && c >= 0 && c <= 255 && d >= 0 && d <= 255) return true; // RFC 6598 Tailscale/VPN CGNAT overlay
             } catch (NumberFormatException ignored) {}
         }
         return false;
@@ -159,6 +160,22 @@ public final class RemoteAccessManager {
             return ConnectionLocality.REMOTE_UNENCRYPTED_WARNING;
         } catch (Exception e) {
             return ConnectionLocality.BLOCKED_DISABLED;
+        }
+    }
+
+    /** Production gate: overlay-looking addresses alone never establish authorization or encryption. */
+    public static boolean isAuthorizedEndpoint(String url, boolean vpnActive, boolean remoteOptIn) {
+        if (url == null || url.trim().isEmpty()) return true;
+        try {
+            URI uri = URI.create(url.trim());
+            String host = uri.getHost();
+            if (host == null) return false;
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.US);
+            if (isPrivateVpnOverlayHost(host)) return remoteOptIn && vpnActive;
+            if (UrlSanitizer.isPrivateLanHost(host)) return true;
+            return remoteOptIn && ("rtsps".equals(scheme) || "https".equals(scheme));
+        } catch (IllegalArgumentException invalid) {
+            return false;
         }
     }
 

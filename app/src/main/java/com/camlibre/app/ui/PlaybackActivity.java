@@ -64,6 +64,7 @@ public final class PlaybackActivity extends Activity {
     private Palette palette;
     private AppPreferences prefs;
     private LocalNvrEngine nvrEngine;
+    private String playbackPinnedId;
     private final PlaybackEngine playbackEngine = new PlaybackEngine();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService exportExec = Executors.newSingleThreadExecutor(r -> {
@@ -275,6 +276,12 @@ public final class PlaybackActivity extends Activity {
 
     private void loadCurrentSource() {
         SegmentRecord seg = playbackEngine.getCurrentSegment();
+        if (nvrEngine != null) {
+            if (videoView != null) videoView.stopPlayback();
+            nvrEngine.unpinSegment(playbackPinnedId);
+            playbackPinnedId = seg == null ? null : seg.segmentId;
+            nvrEngine.pinSegment(playbackPinnedId);
+        }
         Uri uri = null;
         if (seg != null) {
             txtTitle.setText(seg.cameraName + " • " + DateFormat.getDateTimeInstance(
@@ -441,12 +448,19 @@ public final class PlaybackActivity extends Activity {
             return;
         }
         String outName = "CamLibre_Export_" + System.currentTimeMillis() + ".mp4";
+        SegmentRecord selected = playbackEngine.getCurrentSegment();
+        final String pinId = selected == null ? null : selected.segmentId;
+        nvrEngine.pinSegment(pinId);
         exportExec.execute(() -> {
-            RecordingExportManager.ExportResult res = nvrEngine.getExportManager().exportFullSegment(
-                    src, nvrEngine.getExportsDir(), outName, new AtomicBoolean(false), null);
-            runOnUiThread(() -> Toast.makeText(this,
-                    res.success ? getString(R.string.playback_exported, res.exportedFile.getName()) : res.message,
-                    Toast.LENGTH_LONG).show());
+            try {
+                RecordingExportManager.ExportResult res = nvrEngine.getExportManager().exportFullSegment(
+                        src, nvrEngine.getExportsDir(), outName, new AtomicBoolean(false), null);
+                runOnUiThread(() -> Toast.makeText(this,
+                        res.success ? getString(R.string.playback_exported, res.exportedFile.getName()) : res.message,
+                        Toast.LENGTH_LONG).show());
+            } finally {
+                nvrEngine.unpinSegment(pinId);
+            }
         });
     }
 
@@ -487,7 +501,8 @@ public final class PlaybackActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         uiHandler.removeCallbacksAndMessages(null);
-        exportExec.shutdownNow();
+        exportExec.shutdown();
+        if (nvrEngine != null) nvrEngine.unpinSegment(playbackPinnedId);
         try { if (videoView != null) videoView.stopPlayback(); } catch (Exception ignored) {}
     }
 }

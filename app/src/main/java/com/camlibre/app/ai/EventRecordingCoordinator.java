@@ -52,6 +52,7 @@ public final class EventRecordingCoordinator {
     private final LocalNvrEngine nvrEngine;
     private final long maxPreEventBytesPerCam;
     private final Map<String, RingBuffer> preEventBuffers = new ConcurrentHashMap<>();
+    private final Map<String, String> ownedSessionIds = new ConcurrentHashMap<>();
     private final Map<String, Long> postEventDeadlineMs = new ConcurrentHashMap<>();
     private final List<DetectionEvent> recordedEventsLog = new ArrayList<>();
 
@@ -94,11 +95,17 @@ public final class EventRecordingCoordinator {
             return false;
         }
         long deadline = event.timestampMs + (policy.postEventWindowSeconds * 1000L);
-        postEventDeadlineMs.put(camera.id, deadline);
         recordedEventsLog.add(event);
+        if (recordedEventsLog.size() > 500) recordedEventsLog.remove(0);
 
         if (!nvrEngine.isRecording(camera.id)) {
-            nvrEngine.startRecordingSession(camera, true, false, env, optionalSink, "", event.timestampMs);
+            com.camlibre.app.nvr.RecordingPolicyEngine.PolicyDecision decision =
+                    nvrEngine.startRecordingSession(camera, true, false, env, optionalSink, "", event.timestampMs);
+            LocalNvrEngine.ActiveRecordingSession owned = nvrEngine.getActiveSession(camera.id);
+            if (decision.action != com.camlibre.app.nvr.RecordingPolicyEngine.ConflictAction.START_NEW || owned == null)
+                return false;
+            ownedSessionIds.put(camera.id, owned.sessionId);
+            postEventDeadlineMs.put(camera.id, deadline);
             // Flush pre-event ring buffer starting from earliest keyframe
             RingBuffer rb = preEventBuffers.get(camera.id);
             if (rb != null) {
@@ -112,8 +119,25 @@ public final class EventRecordingCoordinator {
                 rb.frames.clear();
                 rb.currentBytes = 0L;
             }
+        } else {
+            LocalNvrEngine.ActiveRecordingSession active = nvrEngine.getActiveSession(camera.id);
+            if (active != null && active.sessionId.equals(ownedSessionIds.get(camera.id)))
+                postEventDeadlineMs.put(camera.id, deadline);
         }
         return nvrEngine.isRecording(camera.id);
+    }
+
+    public synchronized boolean ownsRecording(String cameraId) {
+        LocalNvrEngine.ActiveRecordingSession active = nvrEngine.getActiveSession(cameraId);
+        return active != null && active.sessionId.equals(ownedSessionIds.get(cameraId));
+    }
+
+    public synchronized void stopOwned(String cameraId, long nowMs, android.content.Context context) {
+        if (ownsRecording(cameraId)) nvrEngine.stopRecordingSession(cameraId,
+                RecordingState.TerminationReason.USER_STOPPED, nowMs, context);
+        ownedSessionIds.remove(cameraId);
+        postEventDeadlineMs.remove(cameraId);
+        preEventBuffers.remove(cameraId);
     }
 
     /**
@@ -128,10 +152,11 @@ public final class EventRecordingCoordinator {
         }
         for (String camId : expired) {
             postEventDeadlineMs.remove(camId);
-            if (nvrEngine.isRecording(camId)) {
+            if (ownsRecording(camId)) {
                 nvrEngine.stopRecordingSession(camId, RecordingState.TerminationReason.SCHEDULE_ENDED, nowMs);
                 stopped++;
             }
+            ownedSessionIds.remove(camId);
         }
         return stopped;
     }

@@ -32,8 +32,14 @@ public final class ForegroundRecordingService extends Service {
     public static final String ACTION_STOP_ALL = "com.camlibre.app.action.STOP_ALL_RECORDINGS";
     public static final String EXTRA_ACTIVE_COUNT = "active_count";
 
-    public static void startIfAuthorized(Context context, int activeCameras) {
-        if (context == null || activeCameras <= 0) return;
+    public static boolean startIfAuthorized(Context context, int activeCameras) {
+        if (context == null || activeCameras <= 0) return false;
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null || !manager.areNotificationsEnabled()) return false;
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL_ID);
+        if (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
         Intent i = new Intent(context, ForegroundRecordingService.class);
         i.setAction(ACTION_START);
         i.putExtra(EXTRA_ACTIVE_COUNT, activeCameras);
@@ -43,9 +49,9 @@ public final class ForegroundRecordingService extends Service {
             } else {
                 context.startService(i);
             }
-        } catch (Throwable ignored) {
-            // Android 12–15 may throw ForegroundServiceStartNotAllowedException from background;
-            // never crash and record status honestly.
+            return true;
+        } catch (RuntimeException denied) {
+            return false;
         }
     }
 
@@ -62,7 +68,10 @@ public final class ForegroundRecordingService extends Service {
         if (ACTION_STOP_ALL.equals(action)) {
             LocalNvrEngine engine = LocalNvrEngine.getInstance(this);
             if (engine != null) {
-                engine.stopAllSessions(RecordingState.TerminationReason.USER_STOPPED, System.currentTimeMillis());
+                for (LocalNvrEngine.ActiveRecordingSession session : engine.getAllActiveSessions()) {
+                    engine.stopRecordingSessionAsync(session.camera.id,
+                            RecordingState.TerminationReason.USER_STOPPED, System.currentTimeMillis(), null);
+                }
             }
             stopForegroundCompat();
             stopSelf();
@@ -78,15 +87,33 @@ public final class ForegroundRecordingService extends Service {
             } else {
                 startForeground(NOTIFICATION_ID, notif);
             }
-        } catch (Throwable t) {
+        } catch (RuntimeException denied) {
+            stopSessionsForRestriction();
             stopSelf();
         }
         // START_NOT_STICKY guarantees Android never silently restarts recordings after stop/kill
         return START_NOT_STICKY;
     }
 
+    private void stopSessionsForRestriction() {
+        LocalNvrEngine engine = LocalNvrEngine.getInstance(this);
+        for (LocalNvrEngine.ActiveRecordingSession session : engine.getAllActiveSessions()) {
+            engine.stopRecordingSessionAsync(session.camera.id,
+                    RecordingState.TerminationReason.APP_BACKGROUND_RESTRICTED,
+                    System.currentTimeMillis(), null);
+        }
+    }
+
+    @Override
+    public void onTimeout(int startId, int foregroundServiceType) {
+        stopSessionsForRestriction();
+        stopForegroundCompat();
+        stopSelf();
+    }
+
     @Override
     public void onDestroy() {
+        stopSessionsForRestriction();
         stopForegroundCompat();
         super.onDestroy();
     }

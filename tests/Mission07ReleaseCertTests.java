@@ -48,9 +48,9 @@ public class Mission07ReleaseCertTests {
     private static void test01VersionMetadataConsistency() throws Exception {
         String buildSh = readText("build.sh");
         boolean ok = "2.0.0".equals(SessionDiagnostics.APP_VERSION)
-                && buildSh.contains("CAMLIBRE_VERSION_CODE:-10")
+                && buildSh.contains("CAMLIBRE_VERSION_CODE:-11")
                 && buildSh.contains("CAMLIBRE_VERSION_NAME:-2.0.0");
-        check("M07.1 Version metadata consistency (v2.0.0 / versionCode=10)", ok,
+        check("M07.1 Version metadata consistency (v2.0.0 / versionCode=11)", ok,
                 "APP_VERSION=" + SessionDiagnostics.APP_VERSION);
     }
 
