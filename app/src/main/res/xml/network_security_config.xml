@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        CamLibre connects directly to local LAN IP cameras (V380 port 8800, RTSP port 554,
+        HTTP/MJPEG on arbitrary RFC1918 private IP addresses such as 192.168.x.x / 10.x.x.x).
+        Because Android's network-security-config does not support CIDR subnets, cleartext is
+        enabled at the platform level for LAN camera compatibility while CamLibre enforces
+        strict LAN-host checks, disables cross-host credential redirects, and warns the user
+        whenever connecting over unencrypted protocols or non-private hosts.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

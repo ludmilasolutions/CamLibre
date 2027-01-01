@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SDK_ROOT="${ANDROID_HOME:-/opt/android-sdk}"
+ANDROID_JAR="$SDK_ROOT/platforms/android-35/android.jar"
+
+cd "$ROOT_DIR"
+
+echo "=== [QA 1/5] Escaneo de secretos y claves privadas versionadas ==="
+if git ls-files | grep -iE '\.(jks|keystore|p12|pfx|pem|key)$'; then
+  echo "ERROR: Se detectó un archivo de clave privada versionado en Git!" >&2
+  exit 1
+fi
+if grep -rnE 'camlibre''123|storepass[[:space:]]+[^"$]|keypass[[:space:]]+[^"$]|BEGIN (RSA |EC |)PRIVATE KEY' \
+    app/ build.sh tests/ .github/ 2>/dev/null; then
+  echo "ERROR: Se detectó un posible secreto o contraseña de firma hardcodeada!" >&2
+  exit 1
+fi
+echo "[OK] Sin secretos ni keystores versionados."
+
+echo ""
+echo "=== [QA 2/5] Validación de compilación debug y análisis estático (-Xlint:all) ==="
+./build.sh --mode debug
+
+echo ""
+echo "=== [QA 3/5] Validación de guarda release sin variables de entorno ==="
+if (unset CAMLIBRE_KEYSTORE CAMLIBRE_KEY_ALIAS CAMLIBRE_STORE_PASS CAMLIBRE_KEY_PASS && ./build.sh --mode release >/dev/null 2>&1); then
+  echo "ERROR: build.sh --mode release debería fallar sin variables de firma!" >&2
+  exit 1
+fi
+echo "[OK] build.sh --mode release rechaza correctamente firmas sin credenciales explícitas."
+
+echo ""
+echo "=== [QA 4/5] Compilación y ejecución de 22 suites de pruebas unitarias e integración ==="
+mkdir -p build/test_stubs build/test_obj
+javac --release 11 -d build/test_stubs tests/stubs/org/json/*.java
+javac --release 11 -Xlint:all,-serial \
+  -cp "build/test_stubs:$ANDROID_JAR:build/obj" \
+  -d build/test_obj \
+  tests/ProtocolUnitTests.java
+java -cp "build/test_stubs:build/test_obj:build/obj:$ANDROID_JAR" ProtocolUnitTests
+
+echo ""
+echo "=== [QA 5/5] Verificación de metadatos del APK con aapt2 ==="
+"$SDK_ROOT/build-tools/35.0.0/aapt2" dump badging build/apk/CamLibre-v1.0.1-debug.apk | head -n 25
+echo ""
+echo "=== TODAS LAS VERIFICACIONES QA COMPLETADAS CON ÉXITO ==="

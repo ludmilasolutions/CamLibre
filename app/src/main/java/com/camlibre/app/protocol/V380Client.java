@@ -1,5 +1,7 @@
 package com.camlibre.app.protocol;
 
+import com.camlibre.app.security.UrlSanitizer;
+
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -13,13 +15,18 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Native LAN TCP client for Macrovideo / V380 / V380 Pro IP cameras (port 8800).
- * Supports automatic auth probing (classic v2 and newer v31 firmware),
- * live H.264/H.265 video frames, IMA-ADPCM audio frames, PTZ, and light control.
+ *
+ * Hardened in v1.0.1:
+ * - Strict bounds on frame reassembly buffers (4 MB video, 256 KB audio) and command queue (32).
+ * - Respects permanent authentication rejections (1011, 1012, 1018) without aggressive retries.
+ * - Bounded exponential backoff (max 8 attempts, capped at 15s).
+ * - Deterministic socket shutdown and sanitized error messages.
+ * - Does not attempt to bypass firmware encryption or device authentication.
  */
 public class V380Client {
 
@@ -28,11 +35,17 @@ public class V380Client {
 
     public interface Listener {
         void onStatus(String status);
+        void onReconnecting(int attempt);
         void onStreamInfo(int width, int height, int fps, boolean hasPtz, String codecHint);
         void onVideoFrame(byte[] annexBData, boolean isKeyFrame, boolean isHevc);
         void onAudioFrame(byte[] adpcmPayload);
-        void onError(String message);
+        void onError(String message, boolean permanent);
     }
+
+    public static final int MAX_VIDEO_FRAME_BYTES = 4 * 1024 * 1024;
+    public static final int MAX_AUDIO_FRAME_BYTES = 256 * 1024;
+    public static final int MAX_CHUNK_BYTES = 4096;
+    public static final int MAX_CONSECUTIVE_RETRIES = 8;
 
     private static final byte[] PTZ_RIGHT = { (byte)0xaa, 0x00, 0x00, 0x00, (byte)0xe8, 0x03, (byte)0xe8, 0x03, (byte)0xe9, 0x03, (byte)0xe8, 0x03, 0x00, 0x00, 0x01, 0x00 };
     private static final byte[] PTZ_LEFT  = { (byte)0xaa, 0x00, 0x00, 0x00, (byte)0xe8, 0x03, (byte)0xe8, 0x03, (byte)0xea, 0x03, (byte)0xe8, 0x03, 0x00, 0x00, 0x01, 0x00 };
@@ -53,14 +66,15 @@ public class V380Client {
     private final Listener listener;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final LinkedBlockingQueue<byte[]> commandQueue = new LinkedBlockingQueue<>();
+    private final ArrayBlockingQueue<byte[]> commandQueue = new ArrayBlockingQueue<>(32);
+    private volatile Socket activeAuthSocket;
     private volatile Socket activeStreamSocket;
     private Thread workerThread;
 
     public V380Client(String ip, int port, int deviceId, String username, String password,
                       boolean hdQuality, Listener listener) {
-        this.ip = ip;
-        this.port = port > 0 ? port : 8800;
+        this.ip = ip != null ? ip.trim() : "";
+        this.port = (port > 0 && port <= 65535) ? port : 8800;
         this.deviceId = deviceId;
         this.username = (username == null || username.isEmpty()) ? "admin" : username;
         this.password = password == null ? "" : password;
@@ -68,64 +82,94 @@ public class V380Client {
         this.listener = listener;
     }
 
-    public void start() {
+    public synchronized void start() {
         if (!running.compareAndSet(false, true)) return;
+        commandQueue.clear();
         workerThread = new Thread(this::runLoop, "V380Client-Worker");
         workerThread.start();
     }
 
-    public void stop() {
+    public synchronized void stop() {
         running.set(false);
-        Socket s = activeStreamSocket;
-        if (s != null) {
-            try { s.close(); } catch (IOException ignored) {}
-        }
+        commandQueue.clear();
+        closeQuietly(activeAuthSocket);
+        closeQuietly(activeStreamSocket);
+        activeAuthSocket = null;
+        activeStreamSocket = null;
         if (workerThread != null) {
             workerThread.interrupt();
+            workerThread = null;
         }
     }
 
-    public void sendPtz(PtzDirection dir) {
+    public boolean sendPtz(PtzDirection dir) {
+        if (!running.get() || dir == null) return false;
+        byte[] pkt;
         switch (dir) {
-            case UP:    commandQueue.offer(PTZ_UP); break;
-            case DOWN:  commandQueue.offer(PTZ_DOWN); break;
-            case LEFT:  commandQueue.offer(PTZ_LEFT); break;
-            case RIGHT: commandQueue.offer(PTZ_RIGHT); break;
-            case STOP:  commandQueue.offer(PTZ_STOP); break;
+            case UP:    pkt = PTZ_UP; break;
+            case DOWN:  pkt = PTZ_DOWN; break;
+            case LEFT:  pkt = PTZ_LEFT; break;
+            case RIGHT: pkt = PTZ_RIGHT; break;
+            default:    pkt = PTZ_STOP; break;
         }
+        return enqueueCommand(pkt);
     }
 
-    public void sendLight(LightMode mode) {
+    public boolean sendLight(LightMode mode) {
+        if (!running.get() || mode == null) return false;
+        byte[] pkt;
         switch (mode) {
-            case ON:   commandQueue.offer(LIGHT_ON); break;
-            case OFF:  commandQueue.offer(LIGHT_OFF); break;
-            case AUTO: commandQueue.offer(LIGHT_AUTO); break;
+            case ON:   pkt = LIGHT_ON; break;
+            case OFF:  pkt = LIGHT_OFF; break;
+            default:   pkt = LIGHT_AUTO; break;
         }
+        return enqueueCommand(pkt);
+    }
+
+    private boolean enqueueCommand(byte[] pkt) {
+        if (!commandQueue.offer(pkt)) {
+            commandQueue.poll(); // drop oldest queued control command
+            return commandQueue.offer(pkt);
+        }
+        return true;
+    }
+
+    private static class PermanentV380Exception extends IOException {
+        PermanentV380Exception(String msg) { super(msg); }
+    }
+
+    private static class AuthProbeRetryException extends Exception {
+        AuthProbeRetryException(String msg) { super(msg); }
     }
 
     private void runLoop() {
         int attempt = 0;
         while (running.get()) {
-            attempt++;
             try {
+                if (attempt > 0) {
+                    listener.onReconnecting(attempt);
+                }
                 connectAndStream();
+                attempt = 0;
+            } catch (PermanentV380Exception pe) {
+                if (!running.get()) break;
+                listener.onError(sanitize("V380 (" + ip + ":" + port + "): " + pe.getMessage()), true);
+                break;
             } catch (Exception e) {
                 if (!running.get()) break;
+                attempt++;
                 String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-                listener.onError("V380 (" + ip + ":" + port + "): " + msg);
-                if (msg.contains("Contraseña incorrecta") || msg.contains("ID de cámara inválido")) {
-                    // No point hammering camera and locking it out
+                if (attempt > MAX_CONSECUTIVE_RETRIES) {
+                    listener.onError(sanitize("V380 (" + ip + ":" + port + "): " + msg + " (límite de reintentos alcanzado)"), true);
                     break;
                 }
-                int waitMs = Math.min(5000, 1200 * attempt);
-                listener.onStatus("Reintentando conexión en " + (waitMs / 1000) + "s...");
-                try {
-                    Thread.sleep(waitMs);
-                } catch (InterruptedException ie) {
-                    break;
-                }
+                listener.onError(sanitize("V380 (" + ip + ":" + port + "): " + msg), false);
+                int waitMs = Math.min(15000, 1500 * attempt);
+                listener.onStatus("Reintentando conexión en " + (waitMs / 1000) + "s (intento " + attempt + "/" + MAX_CONSECUTIVE_RETRIES + ")...");
+                try { Thread.sleep(waitMs); } catch (InterruptedException ie) { break; }
             }
         }
+        running.set(false);
     }
 
     private static class AuthResult {
@@ -133,37 +177,39 @@ public class V380Client {
         int session;
         int version;
         boolean hasPtz;
-        boolean usedExtended;
     }
 
     private AuthResult authenticate() throws Exception {
-        // Probe 1: Classic V380 (unknown2=2, 256-byte packet, user=configured)
+        if (ip.isEmpty() || deviceId <= 0) {
+            throw new PermanentV380Exception("IP o Device ID inválido");
+        }
         listener.onStatus("Autenticando en " + ip + ":" + port + "...");
         try {
             return tryAuth(2, this.username, false);
-        } catch (AuthRetryException retry1) {
-            // Probe 2: Newer V380 Pro v31 (unknown2=31, 520-byte packet, user=configured)
-            listener.onStatus("Probando protocolo V380 Pro moderno (v31)...");
+        } catch (AuthProbeRetryException retry1) {
+            if (!running.get()) throw new IOException("Cancelado");
+            listener.onStatus("Probando protocolo V380 Pro (v31)...");
             try {
                 return tryAuth(31, this.username, true);
-            } catch (AuthRetryException retry2) {
-                // Probe 3: Newer firmware often uses deviceId as username
+            } catch (AuthProbeRetryException retry2) {
+                if (!running.get()) throw new IOException("Cancelado");
                 String idUser = String.valueOf(deviceId);
                 if (!idUser.equals(this.username)) {
-                    listener.onStatus("Probando autenticación con ID como usuario...");
-                    return tryAuth(31, idUser, true);
+                    listener.onStatus("Probando autenticación con ID de dispositivo...");
+                    try {
+                        return tryAuth(31, idUser, true);
+                    } catch (AuthProbeRetryException retry3) {
+                        throw new PermanentV380Exception(retry3.getMessage());
+                    }
                 }
-                throw new IOException(retry2.getMessage());
+                throw new PermanentV380Exception(retry2.getMessage());
             }
         }
     }
 
-    private static class AuthRetryException extends Exception {
-        AuthRetryException(String msg) { super(msg); }
-    }
-
     private AuthResult tryAuth(int versionByte, String user, boolean extended) throws Exception {
         try (Socket sock = new Socket()) {
+            activeAuthSocket = sock;
             sock.connect(new InetSocketAddress(ip, port), 5000);
             sock.setSoTimeout(6000);
 
@@ -189,7 +235,7 @@ public class V380Client {
             boolean hasPtz = read >= 68 && (resp[67] & 0xFF) != 0;
 
             if (cmd != 1168) {
-                throw new AuthRetryException("Respuesta inesperada del comando auth: " + cmd);
+                throw new AuthProbeRetryException("Respuesta inesperada del servidor auth (cmd=" + cmd + ")");
             }
             if (loginResult == 1001) {
                 AuthResult r = new AuthResult();
@@ -197,20 +243,21 @@ public class V380Client {
                 r.session = session;
                 r.version = version;
                 r.hasPtz = hasPtz;
-                r.usedExtended = extended;
                 return r;
             } else if (loginResult == 1011) {
-                throw new AuthRetryException("Usuario rechazado (código 1011)");
+                throw new AuthProbeRetryException("Usuario rechazado por la cámara (código 1011)");
             } else if (loginResult == 1012) {
                 if (!extended) {
-                    throw new AuthRetryException("Contraseña rechazada en modo clásico (1012)");
+                    throw new AuthProbeRetryException("Contraseña rechazada en modo v2 (1012)");
                 }
-                throw new IOException("Contraseña incorrecta (código 1012). Verificá la contraseña del dispositivo en V380 Pro.");
+                throw new PermanentV380Exception("Contraseña incorrecta (código 1012). Verificá la contraseña del dispositivo.");
             } else if (loginResult == 1018) {
-                throw new IOException("ID de cámara inválido (código 1018). Verificá el Device ID.");
+                throw new PermanentV380Exception("ID de cámara inválido (código 1018). Verificá el Device ID.");
             } else {
-                throw new AuthRetryException("Login rechazado: código " + loginResult + " (val=" + resultValue + ")");
+                throw new AuthProbeRetryException("Autenticación rechazada (código " + loginResult + ", val=" + resultValue + ")");
             }
+        } finally {
+            activeAuthSocket = null;
         }
     }
 
@@ -220,10 +267,10 @@ public class V380Client {
         byte[] buf = new byte[packetSize];
         ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
 
-        bb.putInt(0, 1167); // NEW_USERVERIFY
-        bb.putInt(4, 1022); // unknown1
-        buf[8] = (byte) (versionByte & 0xFF); // unknown2 (2 classic, 31 modern)
-        bb.putInt(9, 1);    // unknown3
+        bb.putInt(0, 1167);
+        bb.putInt(4, 1022);
+        buf[8] = (byte) (versionByte & 0xFF);
+        bb.putInt(9, 1);
         bb.putInt(13, deviceId);
 
         if (extended) {
@@ -244,14 +291,14 @@ public class V380Client {
     public static byte[] buildStreamLoginPacket(int deviceId, int authTicket, boolean hdQuality) {
         byte[] buf = new byte[256];
         ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
-        bb.putInt(0, 301);                    // stream login
+        bb.putInt(0, 301);
         bb.putInt(4, deviceId);
-        bb.putInt(8, 0);                      // unknown1
-        bb.putShort(12, (short) 20);          // requestFps
+        bb.putInt(8, 0);
+        bb.putShort(12, (short) 20);
         bb.putInt(14, authTicket);
-        bb.putInt(18, 0);                     // unknown3
-        bb.putInt(22, 4096 + 1);              // 0x1001
-        bb.putInt(26, hdQuality ? 1 : 0);     // 0=SD, 1=HD
+        bb.putInt(18, 0);
+        bb.putInt(22, 4096 + 1);
+        bb.putInt(26, hdQuality ? 1 : 0);
         bb.putInt(30, 0);
         return buf;
     }
@@ -259,14 +306,15 @@ public class V380Client {
     public static byte[] buildStreamStartPacket(int v21) {
         byte[] buf = new byte[256];
         ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
-        bb.putInt(0, 303); // stream start
+        bb.putInt(0, 303);
         bb.putInt(4, v21);
         return buf;
     }
 
     private void connectAndStream() throws Exception {
         AuthResult auth = authenticate();
-        listener.onStatus("Autenticado (v" + auth.version + "). Iniciando video...");
+        if (!running.get()) return;
+        listener.onStatus("Autenticado (v" + auth.version + "). Iniciando stream...");
 
         try (Socket streamSock = new Socket()) {
             activeStreamSocket = streamSock;
@@ -310,16 +358,14 @@ public class V380Client {
                     auth.hasPtz,
                     "H.264/H.265"
             );
-            listener.onStatus("Conectado en vivo • V380 LAN");
+            listener.onStatus("Conectado • esperando primer frame de video...");
 
             ByteArrayOutputStream vFrame = new ByteArrayOutputStream(16384);
             ByteArrayOutputStream aFrame = new ByteArrayOutputStream(4096);
             byte[] hdr = new byte[12];
             int encryptedSuspectCount = 0;
-            boolean warnedEncrypted = false;
 
             while (running.get()) {
-                // Flush queued PTZ / Light commands
                 byte[] pendingCmd;
                 while ((pendingCmd = commandQueue.poll()) != null) {
                     out.write(pendingCmd);
@@ -335,7 +381,9 @@ public class V380Client {
                     int curFrame   = ((hdr[6] & 0xFF) << 8) | (hdr[5] & 0xFF);
                     int len        = ((hdr[8] & 0xFF) << 8) | (hdr[7] & 0xFF);
 
-                    if (len == 0 || len > 4096 || totalFrame == 0 || curFrame >= totalFrame) {
+                    if (len == 0 || len > MAX_CHUNK_BYTES || totalFrame == 0 || curFrame >= totalFrame) {
+                        vFrame.reset();
+                        aFrame.reset();
                         continue;
                     }
 
@@ -343,6 +391,11 @@ public class V380Client {
                     readFully(in, chunk, 0, len);
 
                     if (type == 0x00 || type == 0x01 || type == 0x34 || type == 0x35) {
+                        if (curFrame == 0) vFrame.reset();
+                        if (vFrame.size() + len > MAX_VIDEO_FRAME_BYTES) {
+                            vFrame.reset();
+                            continue;
+                        }
                         vFrame.write(chunk);
                         if (curFrame == totalFrame - 1) {
                             byte[] assembled = vFrame.toByteArray();
@@ -356,17 +409,20 @@ public class V380Client {
                                 listener.onVideoFrame(nalPayload, type == 0x00 || type == 0x34, isHevc);
                             } else {
                                 encryptedSuspectCount++;
-                                if (encryptedSuspectCount == 12 && !warnedEncrypted) {
-                                    warnedEncrypted = true;
-                                    listener.onError(
-                                            "Tu cámara V380 Pro envía el stream cifrado por firmware. " +
-                                            "Probá activar RTSP con la herramienta 'ceshi.ini' desde el menú principal " +
-                                            "o conectar por modo RTSP."
+                                if (encryptedSuspectCount >= 12) {
+                                    throw new PermanentV380Exception(
+                                            "El firmware de esta cámara V380 Pro cifra el stream LAN (sin cabecera H.264/H.265 visible). " +
+                                            "CamLibre no elude cifrados propietarios; probá habilitar RTSP oficial vía 'ceshi.ini' si tu firmware lo admite."
                                     );
                                 }
                             }
                         }
                     } else if (type == 0x16) {
+                        if (curFrame == 0) aFrame.reset();
+                        if (aFrame.size() + len > MAX_AUDIO_FRAME_BYTES) {
+                            aFrame.reset();
+                            continue;
+                        }
                         aFrame.write(chunk);
                         if (curFrame == totalFrame - 1) {
                             byte[] rawAudio = aFrame.toByteArray();
@@ -377,21 +433,26 @@ public class V380Client {
                         }
                     }
                 } else if (tag == 0x6f) {
-                    // Keepalive / idle frame
                     try { Thread.sleep(15); } catch (InterruptedException ignored) { break; }
                 } else if (tag == 0x1f) {
-                    // Info/meta tag - ignore
+                    // Metadata/control info tag - safely ignored
                 } else if (tag == 0x9c) {
-                    throw new IOException(
-                            "Firmware V380 Pro rechazó el stream LAN (0x9c / -11). " +
-                            "Usá el botón 'Activar RTSP (ceshi.ini)' en la pantalla principal para desbloquear RTSP estándar."
+                    throw new PermanentV380Exception(
+                            "Firmware V380 Pro rechazó el inicio de stream LAN (0x9c / -11). " +
+                            "Probá habilitar RTSP estándar mediante 'ceshi.ini' desde la pantalla principal."
                     );
                 } else {
-                    throw new IOException(String.format(Locale.US, "Paquete desconocido 0x%02x; reconectando", tag));
+                    throw new IOException(String.format(Locale.US, "Paquete de stream desconocido 0x%02x", tag));
                 }
             }
         } finally {
             activeStreamSocket = null;
+        }
+    }
+
+    private static void closeQuietly(Socket s) {
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) {}
         }
     }
 
@@ -421,6 +482,7 @@ public class V380Client {
     }
 
     public static int findAnnexBStart(byte[] data) {
+        if (data == null || data.length < 4) return -1;
         int limit = Math.min(data.length - 4, 64);
         for (int i = 0; i <= limit; i++) {
             if (data[i] == 0x00 && data[i + 1] == 0x00) {
@@ -432,11 +494,12 @@ public class V380Client {
     }
 
     public static boolean detectHevc(byte[] annexB) {
+        if (annexB == null || annexB.length < 5) return false;
         int i = 0;
         while (i < Math.min(annexB.length - 5, 128)) {
             int startLen = 0;
-            if (annexB[i] == 0 && annexB[i + 1] == 0 && annexB[i + 2] == 1) startLen = 3;
-            else if (annexB[i] == 0 && annexB[i + 1] == 0 && annexB[i + 2] == 0 && annexB[i + 3] == 1) startLen = 4;
+            if (annexB[i] == 0 && annexB[i + 1] == 0 && annexB[i + 2] == 0 && annexB[i + 3] == 1) startLen = 4;
+            else if (annexB[i] == 0 && annexB[i + 1] == 0 && annexB[i + 2] == 1) startLen = 3;
             if (startLen > 0) {
                 int nalIdx = i + startLen;
                 int h264Type = annexB[nalIdx] & 0x1F;
@@ -455,5 +518,9 @@ public class V380Client {
         byte[] out = new byte[src.length - offset];
         System.arraycopy(src, offset, out, 0, out.length);
         return out;
+    }
+
+    private String sanitize(String msg) {
+        return UrlSanitizer.sanitizeText(msg, password);
     }
 }

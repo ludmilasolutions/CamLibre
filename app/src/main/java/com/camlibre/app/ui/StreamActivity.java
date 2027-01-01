@@ -1,8 +1,17 @@
 package com.camlibre.app.ui;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentValues;
+import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -24,12 +33,15 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.camlibre.app.R;
+import com.camlibre.app.diagnostics.SessionDiagnostics;
 import com.camlibre.app.media.AdpcmAudioPlayer;
 import com.camlibre.app.media.HardwareVideoDecoder;
+import com.camlibre.app.media.Mp4IntegrityChecker;
 import com.camlibre.app.model.CameraProfile;
 import com.camlibre.app.protocol.MjpegClient;
 import com.camlibre.app.protocol.RtspClient;
 import com.camlibre.app.protocol.V380Client;
+import com.camlibre.app.security.SecureCredentialCipher;
 import com.camlibre.app.storage.CameraStore;
 
 import java.io.File;
@@ -40,6 +52,9 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class StreamActivity extends Activity implements SurfaceHolder.Callback {
 
@@ -47,6 +62,7 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
 
     private CameraProfile camera;
     private CameraStore store;
+    private final SessionDiagnostics diagnostics = new SessionDiagnostics();
 
     private SurfaceView videoSurface;
     private ImageView mjpegView;
@@ -70,11 +86,19 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
     private RtspClient rtspClient;
     private MjpegClient mjpegClient;
 
-    private volatile Bitmap latestMjpegFrame;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
+
+    private final AtomicInteger streamGeneration = new AtomicInteger(0);
+    private final AtomicReference<Bitmap> latestMjpegFrame = new AtomicReference<>(null);
+    private final AtomicBoolean mjpegUiPostPending = new AtomicBoolean(false);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
     private boolean hudVisible = true;
+    private boolean surfaceReady = false;
+    private boolean activityStarted = false;
     private int lightModeIndex = 0; // 0=Auto, 1=On, 2=Off
-    private boolean hasReceivedVideo = false;
-    private File tempRecordFile;
+    private boolean hasRenderedFrame = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -90,6 +114,8 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
             finish();
             return;
         }
+
+        diagnostics.reset(camera.protocol);
 
         videoSurface = findViewById(R.id.videoSurface);
         mjpegView = findViewById(R.id.mjpegView);
@@ -137,13 +163,17 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
         mjpegView.setOnClickListener(toggleHud);
 
         findViewById(R.id.btnBack).setOnClickListener(v -> finish());
+        findViewById(R.id.btnDiagnostics).setOnClickListener(v -> showDiagnosticsDialog());
         findViewById(R.id.btnSnapshot).setOnClickListener(v -> takeSnapshot());
         btnRecord.setOnClickListener(v -> toggleRecording());
 
         btnQuality.setOnClickListener(v -> {
             camera.hdQuality = !camera.hdQuality;
-            store.upsert(camera);
+            try {
+                store.upsert(camera);
+            } catch (SecureCredentialCipher.CredentialCryptoException ignored) {}
             btnQuality.setText(camera.hdQuality ? "HD" : "SD");
+            diagnostics.logEvent("Cambio de calidad a " + (camera.hdQuality ? "HD" : "SD"));
             restartStream();
         });
 
@@ -152,6 +182,7 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
             boolean nextMuted = !audioPlayer.isMuted();
             audioPlayer.setMuted(nextMuted);
             btnAudio.setText(nextMuted ? "Audio: Off" : "Audio: On");
+            diagnostics.logEvent(nextMuted ? "Audio silenciado" : "Audio activado");
         });
 
         btnLight.setOnClickListener(v -> {
@@ -179,8 +210,79 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
         setupPtzButton(R.id.btnPtzLeft, V380Client.PtzDirection.LEFT);
         setupPtzButton(R.id.btnPtzRight, V380Client.PtzDirection.RIGHT);
 
-        if (isMjpeg) {
+        registerWifiMonitor();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        activityStarted = true;
+        if (CameraProfile.PROTO_MJPEG.equals(camera.protocol)) {
             startMjpegStream();
+        } else if (surfaceReady && videoSurface.getHolder().getSurface() != null
+                && videoSurface.getHolder().getSurface().isValid()) {
+            startHardwareStream(videoSurface.getHolder());
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        activityStarted = false;
+        // Finalize & export any active MP4 recording BEFORE tearing down the stream
+        finalizeAndExportRecordingIfActive("Grabación finalizada al pasar a segundo plano");
+        stopAllStreams();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        diagnostics.logEvent("Cambio de orientación: " +
+                (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE ? "Horizontal" : "Vertical"));
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        unregisterWifiMonitor();
+        finalizeAndExportRecordingIfActive("Grabación finalizada al cerrar reproductor");
+        stopAllStreams();
+    }
+
+    private void registerWifiMonitor() {
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+            NetworkRequest req = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build();
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onLost(Network network) {
+                    diagnostics.setConnectionState("WI-FI DESCONECTADO");
+                    runOnUiIfAlive(() -> {
+                        txtLiveTelemetry.setText("Wi-Fi desconectado");
+                        if (videoDecoder != null && videoDecoder.isRecording()) {
+                            finalizeAndExportRecordingIfActive("Wi-Fi perdido durante grabación");
+                        }
+                    });
+                }
+
+                @Override
+                public void onAvailable(Network network) {
+                    diagnostics.logEvent("Red Wi-Fi disponible");
+                }
+            };
+            connectivityManager.registerNetworkCallback(req, networkCallback);
+        } catch (Exception ignored) {}
+    }
+
+    private void unregisterWifiMonitor() {
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {}
+            networkCallback = null;
         }
     }
 
@@ -203,7 +305,10 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        startHardwareStream(holder);
+        surfaceReady = true;
+        if (activityStarted) {
+            startHardwareStream(holder);
+        }
     }
 
     @Override
@@ -211,39 +316,87 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceReady = false;
+        finalizeAndExportRecordingIfActive("Superficie de video destruida");
         stopAllStreams();
     }
 
     private void restartStream() {
+        finalizeAndExportRecordingIfActive("Grabación guardada antes de reiniciar stream");
         stopAllStreams();
+        if (!activityStarted) return;
         if (CameraProfile.PROTO_MJPEG.equals(camera.protocol)) {
             startMjpegStream();
-        } else if (videoSurface.getHolder().getSurface() != null && videoSurface.getHolder().getSurface().isValid()) {
+        } else if (surfaceReady && videoSurface.getHolder().getSurface() != null
+                && videoSurface.getHolder().getSurface().isValid()) {
             startHardwareStream(videoSurface.getHolder());
         }
     }
 
     private void startHardwareStream(SurfaceHolder holder) {
-        hasReceivedVideo = false;
-        runOnUiThread(() -> {
+        stopAllStreams();
+        final int gen = streamGeneration.incrementAndGet();
+        hasRenderedFrame = false;
+        diagnostics.setConnectionState("CONECTANDO");
+
+        runOnUiIfAlive(() -> {
             centerStatusCard.setVisibility(View.VISIBLE);
             centerSpinner.setVisibility(View.VISIBLE);
             txtCenterStatus.setText("Conectando a " + camera.name + "...");
+            txtLiveTelemetry.setText("Conectando...");
         });
 
-        videoDecoder = new HardwareVideoDecoder(holder.getSurface(), (fps, kbps, codecName) ->
-                runOnUiThread(() -> {
-                    txtLiveTelemetry.setText("● EN VIVO • " + codecName + " • " + fps + " FPS • " + kbps + " kbps");
-                    if (!hasReceivedVideo) {
-                        hasReceivedVideo = true;
-                        centerStatusCard.setVisibility(View.GONE);
-                    }
-                })
-        );
+        videoDecoder = new HardwareVideoDecoder(holder.getSurface(), new HardwareVideoDecoder.Callback() {
+            @Override
+            public void onFirstFrameRendered(String codecName, int w, int h) {
+                if (streamGeneration.get() != gen) return;
+                hasRenderedFrame = true;
+                diagnostics.setConnectionState("EN VIVO");
+                diagnostics.setCodecAndResolution(codecName, w, h);
+                runOnUiIfAlive(() -> centerStatusCard.setVisibility(View.GONE));
+            }
+
+            @Override
+            public void onResolutionChanged(int w, int h, String codecName) {
+                if (streamGeneration.get() != gen) return;
+                diagnostics.setCodecAndResolution(codecName, w, h);
+                diagnostics.logEvent("Resolución real detectada: " + w + "x" + h + " (" + codecName + ")");
+            }
+
+            @Override
+            public void onStats(int renderedFps, int receivedKbps, String codecName, int w, int h) {
+                if (streamGeneration.get() != gen) return;
+                diagnostics.updateLiveStats(renderedFps, receivedKbps, codecName);
+                diagnostics.setCodecAndResolution(codecName, w, h);
+                runOnUiIfAlive(() -> txtLiveTelemetry.setText(
+                        "● EN VIVO • " + codecName + " • " + w + "x" + h + " • " + renderedFps + " FPS • " + receivedKbps + " kbps"
+                ));
+            }
+
+            @Override
+            public void onMediaError(String message) {
+                if (streamGeneration.get() != gen) return;
+                diagnostics.recordMediaError(message);
+            }
+
+            @Override
+            public void onFrameDropped() {
+                if (streamGeneration.get() != gen) return;
+                diagnostics.incrementDroppedFrames();
+            }
+
+            @Override
+            public void onRecordingStateChanged(String state) {
+                if (streamGeneration.get() != gen) return;
+                diagnostics.setRecordingState(state);
+            }
+        });
 
         if (CameraProfile.PROTO_V380.equals(camera.protocol)) {
             audioPlayer = new AdpcmAudioPlayer();
             audioPlayer.setMuted(true);
+            runOnUiIfAlive(() -> btnAudio.setText("Audio: Off"));
+
             int devId = 0;
             try { devId = Integer.parseInt(camera.deviceId.trim()); } catch (Exception ignored) {}
 
@@ -252,40 +405,57 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
                     new V380Client.Listener() {
                         @Override
                         public void onStatus(String status) {
-                            runOnUiThread(() -> {
+                            if (streamGeneration.get() != gen) return;
+                            diagnostics.logEvent(status);
+                            runOnUiIfAlive(() -> {
                                 txtLiveTelemetry.setText(status);
-                                if (!hasReceivedVideo) txtCenterStatus.setText(status);
+                                if (!hasRenderedFrame) txtCenterStatus.setText(status);
                             });
                         }
 
                         @Override
+                        public void onReconnecting(int attempt) {
+                            if (streamGeneration.get() != gen) return;
+                            diagnostics.incrementReconnections();
+                            diagnostics.setConnectionState("RECONECTANDO");
+                            if (audioPlayer != null) audioPlayer.resetDecoderState();
+                            runOnUiIfAlive(() -> finalizeAndExportRecordingIfActive("Conexión interrumpida durante grabación"));
+                        }
+
+                        @Override
                         public void onStreamInfo(int w, int h, int fps, boolean hasPtz, String codecHint) {
+                            if (streamGeneration.get() != gen) return;
                             if (videoDecoder != null) videoDecoder.setDimensions(w, h);
+                            diagnostics.setCodecAndResolution(codecHint, w, h);
                         }
 
                         @Override
                         public void onVideoFrame(byte[] annexBData, boolean isKeyFrame, boolean isHevc) {
+                            if (streamGeneration.get() != gen) return;
                             if (videoDecoder != null) {
                                 videoDecoder.feedAnnexB(annexBData, isHevc);
-                                if (!hasReceivedVideo) {
-                                    hasReceivedVideo = true;
-                                    runOnUiThread(() -> centerStatusCard.setVisibility(View.GONE));
-                                }
                             }
                         }
 
                         @Override
                         public void onAudioFrame(byte[] adpcmPayload) {
+                            if (streamGeneration.get() != gen) return;
                             if (audioPlayer != null) audioPlayer.playAdpcm(adpcmPayload);
                         }
 
                         @Override
-                        public void onError(String message) {
-                            runOnUiThread(() -> {
+                        public void onError(String message, boolean permanent) {
+                            if (streamGeneration.get() != gen) return;
+                            diagnostics.setConnectionState(permanent ? "ERROR PERMANENTE" : "ERROR TEMPORAL");
+                            diagnostics.recordError(message);
+                            runOnUiIfAlive(() -> {
+                                if (videoDecoder != null && videoDecoder.isRecording()) {
+                                    finalizeAndExportRecordingIfActive("Error de conexión durante grabación");
+                                }
                                 centerStatusCard.setVisibility(View.VISIBLE);
-                                centerSpinner.setVisibility(View.GONE);
+                                centerSpinner.setVisibility(permanent ? View.GONE : View.VISIBLE);
                                 txtCenterStatus.setText(message);
-                                txtLiveTelemetry.setText("Error de conexión");
+                                txtLiveTelemetry.setText(permanent ? "Conexión detenida" : "Reintentando...");
                             });
                         }
                     });
@@ -295,33 +465,49 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
                     new RtspClient.Listener() {
                         @Override
                         public void onStatus(String status) {
-                            runOnUiThread(() -> {
+                            if (streamGeneration.get() != gen) return;
+                            diagnostics.logEvent(status);
+                            runOnUiIfAlive(() -> {
                                 txtLiveTelemetry.setText(status);
-                                if (!hasReceivedVideo) txtCenterStatus.setText(status);
+                                if (!hasRenderedFrame) txtCenterStatus.setText(status);
                             });
                         }
 
                         @Override
-                        public void onCodecDetected(boolean isHevc, List<byte[]> initialParamSets) {}
+                        public void onReconnecting(int attempt) {
+                            if (streamGeneration.get() != gen) return;
+                            diagnostics.incrementReconnections();
+                            diagnostics.setConnectionState("RECONECTANDO");
+                            runOnUiIfAlive(() -> finalizeAndExportRecordingIfActive("Conexión RTSP interrumpida"));
+                        }
+
+                        @Override
+                        public void onCodecDetected(boolean isHevc, List<byte[]> initialParamSets) {
+                            if (streamGeneration.get() != gen) return;
+                            diagnostics.setCodecAndResolution(isHevc ? "H.265" : "H.264", 0, 0);
+                        }
 
                         @Override
                         public void onVideoNal(byte[] annexBData, boolean isKeyFrame, boolean isHevc) {
+                            if (streamGeneration.get() != gen) return;
                             if (videoDecoder != null) {
                                 videoDecoder.feedAnnexB(annexBData, isHevc);
-                                if (!hasReceivedVideo) {
-                                    hasReceivedVideo = true;
-                                    runOnUiThread(() -> centerStatusCard.setVisibility(View.GONE));
-                                }
                             }
                         }
 
                         @Override
-                        public void onError(String message) {
-                            runOnUiThread(() -> {
+                        public void onError(String message, boolean permanent) {
+                            if (streamGeneration.get() != gen) return;
+                            diagnostics.setConnectionState(permanent ? "ERROR PERMANENTE" : "ERROR TEMPORAL");
+                            diagnostics.recordError(message);
+                            runOnUiIfAlive(() -> {
+                                if (videoDecoder != null && videoDecoder.isRecording()) {
+                                    finalizeAndExportRecordingIfActive("Error RTSP durante grabación");
+                                }
                                 centerStatusCard.setVisibility(View.VISIBLE);
-                                centerSpinner.setVisibility(View.GONE);
+                                centerSpinner.setVisibility(permanent ? View.GONE : View.VISIBLE);
                                 txtCenterStatus.setText(message);
-                                txtLiveTelemetry.setText("Error RTSP");
+                                txtLiveTelemetry.setText(permanent ? "Error RTSP" : "Reconectando RTSP...");
                             });
                         }
                     });
@@ -330,34 +516,74 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void startMjpegStream() {
-        hasReceivedVideo = false;
+        stopAllStreams();
+        final int gen = streamGeneration.incrementAndGet();
+        hasRenderedFrame = false;
+        diagnostics.setConnectionState("CONECTANDO");
+
         mjpegClient = new MjpegClient(camera.streamUrl, camera.username, camera.password,
                 new MjpegClient.Listener() {
                     @Override
                     public void onStatus(String status) {
-                        runOnUiThread(() -> {
+                        if (streamGeneration.get() != gen) return;
+                        diagnostics.logEvent(status);
+                        runOnUiIfAlive(() -> {
                             txtLiveTelemetry.setText(status);
-                            if (!hasReceivedVideo) txtCenterStatus.setText(status);
+                            if (!hasRenderedFrame) txtCenterStatus.setText(status);
                         });
                     }
 
                     @Override
-                    public void onFrame(Bitmap bitmap) {
-                        latestMjpegFrame = bitmap;
-                        runOnUiThread(() -> {
-                            mjpegView.setImageBitmap(bitmap);
-                            if (!hasReceivedVideo) {
-                                hasReceivedVideo = true;
-                                centerStatusCard.setVisibility(View.GONE);
-                            }
-                        });
+                    public void onReconnecting(int attempt) {
+                        if (streamGeneration.get() != gen) return;
+                        diagnostics.incrementReconnections();
+                        diagnostics.setConnectionState("RECONECTANDO");
                     }
 
                     @Override
-                    public void onError(String message) {
-                        runOnUiThread(() -> {
+                    public void onFrame(Bitmap bitmap, int width, int height) {
+                        if (streamGeneration.get() != gen) {
+                            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+                            return;
+                        }
+                        diagnostics.setCodecAndResolution("MJPEG", width, height);
+                        // Coalesce frames so the main thread is never saturated
+                        latestMjpegFrame.set(bitmap);
+                        if (mjpegUiPostPending.compareAndSet(false, true)) {
+                            mainHandler.post(() -> {
+                                mjpegUiPostPending.set(false);
+                                if (!isUiAlive() || streamGeneration.get() != gen) return;
+                                Bitmap next = latestMjpegFrame.get();
+                                if (next != null && !next.isRecycled()) {
+                                    mjpegView.setImageBitmap(next);
+                                    if (!hasRenderedFrame) {
+                                        hasRenderedFrame = true;
+                                        diagnostics.setConnectionState("EN VIVO");
+                                        centerStatusCard.setVisibility(View.GONE);
+                                    }
+                                }
+                            });
+                        }
+                    }
+
+                    @Override
+                    public void onStats(int fps, int kbps) {
+                        if (streamGeneration.get() != gen) return;
+                        diagnostics.updateLiveStats(fps, kbps, "MJPEG");
+                        runOnUiIfAlive(() -> txtLiveTelemetry.setText(
+                                "● EN VIVO • MJPEG • " + diagnostics.getWidth() + "x" + diagnostics.getHeight()
+                                        + " • " + fps + " FPS • " + kbps + " kbps"
+                        ));
+                    }
+
+                    @Override
+                    public void onError(String message, boolean permanent) {
+                        if (streamGeneration.get() != gen) return;
+                        diagnostics.setConnectionState(permanent ? "ERROR PERMANENTE" : "ERROR TEMPORAL");
+                        diagnostics.recordError(message);
+                        runOnUiIfAlive(() -> {
                             centerStatusCard.setVisibility(View.VISIBLE);
-                            centerSpinner.setVisibility(View.GONE);
+                            centerSpinner.setVisibility(permanent ? View.GONE : View.VISIBLE);
                             txtCenterStatus.setText(message);
                         });
                     }
@@ -366,128 +592,276 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void toggleRecording() {
-        if (videoDecoder == null) return;
+        if (videoDecoder == null) {
+            Toast.makeText(this, "Esperá a que el video esté conectado", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (!videoDecoder.isRecording()) {
+            File cacheDir = getCacheDir();
+            if (!Mp4IntegrityChecker.hasEnoughStorage(cacheDir, Mp4IntegrityChecker.MIN_FREE_BYTES_FOR_RECORDING)) {
+                Toast.makeText(this, "Espacio insuficiente en el dispositivo (se requieren al menos 15 MB libres)", Toast.LENGTH_LONG).show();
+                diagnostics.recordMediaError("Espacio insuficiente para iniciar grabación MP4");
+                return;
+            }
             String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-            tempRecordFile = new File(getCacheDir(), "CamLibre_" + ts + ".mp4");
-            videoDecoder.startRecording(tempRecordFile);
+            File tempFile = new File(cacheDir, "CamLibre_" + ts + ".mp4");
+            videoDecoder.startRecording(tempFile);
             btnRecord.setText("⏹ Detener");
             btnRecord.setBackgroundResource(R.drawable.bg_btn_danger);
-            Toast.makeText(this, "Grabando video MP4...", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Grabando MP4 (solo video, sin audio)...", Toast.LENGTH_SHORT).show();
         } else {
-            File recorded = videoDecoder.stopRecording();
-            btnRecord.setText("Grabar");
-            btnRecord.setBackgroundResource(R.drawable.bg_btn_secondary);
-            if (recorded != null && recorded.exists() && recorded.length() > 1024) {
-                saveVideoToGallery(recorded);
-            } else {
-                Toast.makeText(this, "Grabación demasiado corta (esperá un keyframe)", Toast.LENGTH_SHORT).show();
-            }
+            finalizeAndExportRecordingIfActive("Grabación detenida por el usuario");
         }
     }
 
-    private void takeSnapshot() {
-        if (CameraProfile.PROTO_MJPEG.equals(camera.protocol)) {
-            Bitmap bmp = latestMjpegFrame;
-            if (bmp == null) {
-                Toast.makeText(this, "Todavía no hay imagen", Toast.LENGTH_SHORT).show();
-                return;
+    private void finalizeAndExportRecordingIfActive(String reason) {
+        if (videoDecoder == null || !videoDecoder.isRecording()) return;
+        HardwareVideoDecoder.RecordingResult res = videoDecoder.stopRecording();
+        runOnUiIfAlive(() -> {
+            btnRecord.setText("Grabar");
+            btnRecord.setBackgroundResource(R.drawable.bg_btn_secondary);
+        });
+        diagnostics.logEvent(reason + " (" + res.framesWritten + " frames)");
+
+        if (res.file == null || !res.validMp4) {
+            if (res.file != null && res.file.exists()) {
+                res.file.delete();
             }
-            saveBitmapToGallery(bmp);
+            String msg = "Grabación no guardada: " + res.message;
+            diagnostics.recordMediaError(msg);
+            runOnUiIfAlive(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
             return;
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && videoSurface.getWidth() > 0 && videoSurface.getHeight() > 0) {
+        saveVideoToGallerySafely(res.file);
+    }
+
+    private void takeSnapshot() {
+        if (!Mp4IntegrityChecker.hasEnoughStorage(getCacheDir(), 2L * 1024L * 1024L)) {
+            Toast.makeText(this, "Espacio insuficiente para guardar la captura", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (CameraProfile.PROTO_MJPEG.equals(camera.protocol)) {
+            Bitmap bmp = latestMjpegFrame.get();
+            if (bmp == null || bmp.isRecycled()) {
+                Toast.makeText(this, "Todavía no hay imagen renderizada", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Bitmap copy = bmp.copy(bmp.getConfig() != null ? bmp.getConfig() : Bitmap.Config.ARGB_8888, false);
+            saveBitmapToGallerySafely(copy);
+            return;
+        }
+
+        if (!hasRenderedFrame) {
+            Toast.makeText(this, "Esperá a que aparezca la primera imagen", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        if (videoSurface.getWidth() > 0 && videoSurface.getHeight() > 0
+                && videoSurface.getHolder().getSurface() != null
+                && videoSurface.getHolder().getSurface().isValid()) {
             Bitmap bmp = Bitmap.createBitmap(videoSurface.getWidth(), videoSurface.getHeight(), Bitmap.Config.ARGB_8888);
             try {
                 PixelCopy.request(videoSurface, bmp, result -> {
                     if (result == PixelCopy.SUCCESS) {
-                        saveBitmapToGallery(bmp);
+                        saveBitmapToGallerySafely(bmp);
                     } else {
-                        runOnUiThread(() -> Toast.makeText(this, "No se pudo capturar imagen", Toast.LENGTH_SHORT).show());
+                        bmp.recycle();
+                        runOnUiIfAlive(() -> Toast.makeText(this, "No se pudo capturar la imagen (código " + result + ")", Toast.LENGTH_SHORT).show());
                     }
-                }, new Handler(Looper.getMainLooper()));
+                }, mainHandler);
             } catch (Exception e) {
-                Toast.makeText(this, "Error capturando: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                bmp.recycle();
+                Toast.makeText(this, "Error capturando imagen: " + e.getMessage(), Toast.LENGTH_SHORT).show();
             }
         } else {
-            Toast.makeText(this, "Captura no disponible en esta versión", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Superficie de video no disponible", Toast.LENGTH_SHORT).show();
         }
     }
 
-    private void saveBitmapToGallery(Bitmap bmp) {
+    private void saveBitmapToGallerySafely(Bitmap bmp) {
         new Thread(() -> {
+            Uri pendingUri = null;
             try {
                 String name = "CamLibre_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".jpg";
+                String savedLocation;
+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ContentValues cv = new ContentValues();
                     cv.put(MediaStore.Images.Media.DISPLAY_NAME, name);
                     cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
                     cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/CamLibre");
-                    Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
-                    if (uri != null) {
-                        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                            if (os != null) bmp.compress(Bitmap.CompressFormat.JPEG, 92, os);
+                    cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                    pendingUri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                    if (pendingUri == null) {
+                        throw new Exception("MediaStore devolvió URI nula");
+                    }
+                    try (OutputStream os = getContentResolver().openOutputStream(pendingUri)) {
+                        if (os == null) throw new Exception("No se pudo abrir flujo de salida");
+                        if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, os)) {
+                            throw new Exception("Fallo al comprimir JPEG");
                         }
+                        os.flush();
                     }
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    getContentResolver().update(pendingUri, done, null, null);
+                    pendingUri = null;
+                    savedLocation = "Galería (Pictures/CamLibre)";
                 } else {
-                    File dir = new File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "CamLibre");
-                    if (!dir.exists()) dir.mkdirs();
-                    try (FileOutputStream fos = new FileOutputStream(new File(dir, name))) {
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos);
+                    File base = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+                    if (base == null) throw new Exception("Almacenamiento externo no disponible");
+                    File dir = new File(base, "CamLibre");
+                    if (!dir.exists() && !dir.mkdirs()) throw new Exception("No se pudo crear carpeta Pictures/CamLibre");
+                    File out = new File(dir, name);
+                    try (FileOutputStream fos = new FileOutputStream(out)) {
+                        if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)) {
+                            throw new Exception("Fallo al comprimir JPEG");
+                        }
+                        fos.flush();
                     }
+                    if (!out.exists() || out.length() == 0) {
+                        throw new Exception("Archivo de foto vacío tras escritura");
+                    }
+                    savedLocation = out.getAbsolutePath();
                 }
-                runOnUiThread(() -> Toast.makeText(this, "Foto guardada en Galería (Pictures/CamLibre)", Toast.LENGTH_SHORT).show());
+
+                diagnostics.logEvent("Foto guardada: " + savedLocation);
+                runOnUiIfAlive(() -> Toast.makeText(this, "Foto guardada en " + savedLocation, Toast.LENGTH_SHORT).show());
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(this, "Error guardando foto: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                if (pendingUri != null) {
+                    try { getContentResolver().delete(pendingUri, null, null); } catch (Exception ignored) {}
+                }
+                diagnostics.recordMediaError("Error guardando foto: " + e.getMessage());
+                runOnUiIfAlive(() -> Toast.makeText(this, "Error guardando foto: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            } finally {
+                if (bmp != null && !bmp.isRecycled()) {
+                    bmp.recycle();
+                }
             }
-        }).start();
+        }, "CamLibre-SavePhoto").start();
     }
 
-    private void saveVideoToGallery(File mp4File) {
+    private void saveVideoToGallerySafely(File mp4File) {
         new Thread(() -> {
+            Uri pendingUri = null;
+            boolean exportedSuccessfully = false;
             try {
+                if (mp4File == null || !mp4File.exists() || mp4File.length() == 0) {
+                    throw new Exception("Archivo temporal MP4 no encontrado o vacío");
+                }
                 String name = mp4File.getName();
+                long expectedBytes = mp4File.length();
+                String savedLocation;
+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ContentValues cv = new ContentValues();
                     cv.put(MediaStore.Video.Media.DISPLAY_NAME, name);
                     cv.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
                     cv.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/CamLibre");
-                    Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv);
-                    if (uri != null) {
-                        try (OutputStream os = getContentResolver().openOutputStream(uri);
-                             FileInputStream fis = new FileInputStream(mp4File)) {
-                            if (os != null) {
-                                byte[] buf = new byte[16384];
-                                int n;
-                                while ((n = fis.read(buf)) > 0) os.write(buf, 0, n);
-                            }
-                        }
+                    cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                    pendingUri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv);
+                    if (pendingUri == null) {
+                        throw new Exception("MediaStore devolvió URI nula para video");
                     }
-                    mp4File.delete();
+                    long copied = 0;
+                    try (OutputStream os = getContentResolver().openOutputStream(pendingUri);
+                         FileInputStream fis = new FileInputStream(mp4File)) {
+                        if (os == null) throw new Exception("No se pudo abrir flujo de salida MediaStore");
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = fis.read(buf)) > 0) {
+                            os.write(buf, 0, n);
+                            copied += n;
+                        }
+                        os.flush();
+                    }
+                    if (copied != expectedBytes) {
+                        throw new Exception("Exportación incompleta (" + copied + "/" + expectedBytes + " bytes)");
+                    }
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    getContentResolver().update(pendingUri, done, null, null);
+                    pendingUri = null;
+                    exportedSuccessfully = true;
+                    savedLocation = "Movies/CamLibre (solo video)";
                 } else {
-                    File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "CamLibre");
-                    if (!dir.exists()) dir.mkdirs();
-                    mp4File.renameTo(new File(dir, name));
+                    File base = getExternalFilesDir(Environment.DIRECTORY_MOVIES);
+                    if (base == null) throw new Exception("Almacenamiento externo no disponible");
+                    File dir = new File(base, "CamLibre");
+                    if (!dir.exists() && !dir.mkdirs()) throw new Exception("No se pudo crear carpeta Movies/CamLibre");
+                    File dest = new File(dir, name);
+                    long copied = 0;
+                    try (FileInputStream fis = new FileInputStream(mp4File);
+                         FileOutputStream fos = new FileOutputStream(dest)) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = fis.read(buf)) > 0) {
+                            fos.write(buf, 0, n);
+                            copied += n;
+                        }
+                        fos.flush();
+                    }
+                    if (copied != expectedBytes) {
+                        dest.delete();
+                        throw new Exception("Copia incompleta (" + copied + "/" + expectedBytes + " bytes)");
+                    }
+                    exportedSuccessfully = true;
+                    savedLocation = dest.getAbsolutePath() + " (solo video)";
                 }
-                runOnUiThread(() -> Toast.makeText(this, "Video guardado en Movies/CamLibre", Toast.LENGTH_LONG).show());
+
+                // Only remove temporary file AFTER verified export
+                if (exportedSuccessfully) {
+                    mp4File.delete();
+                }
+                diagnostics.logEvent("Video MP4 exportado: " + savedLocation);
+                runOnUiIfAlive(() -> Toast.makeText(this, "Video guardado en " + savedLocation, Toast.LENGTH_LONG).show());
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(this, "Error guardando video: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                if (pendingUri != null) {
+                    try { getContentResolver().delete(pendingUri, null, null); } catch (Exception ignored) {}
+                }
+                diagnostics.recordMediaError("Error exportando MP4 (temporal conservado): " + e.getMessage());
+                runOnUiIfAlive(() -> Toast.makeText(this, "Error guardando video: " + e.getMessage(), Toast.LENGTH_LONG).show());
             }
-        }).start();
+        }, "CamLibre-SaveVideo").start();
+    }
+
+    private void showDiagnosticsDialog() {
+        String report = diagnostics.buildSanitizedReport(Build.VERSION.SDK_INT, camera != null ? camera.password : null);
+        new AlertDialog.Builder(this)
+                .setTitle("Diagnóstico Local (Sin datos sensibles)")
+                .setMessage(report)
+                .setPositiveButton("Copiar informe", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("CamLibre Diagnóstico", report));
+                        Toast.makeText(this, "Informe sanitizado copiado al portapapeles", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Cerrar", null)
+                .show();
     }
 
     private void stopAllStreams() {
+        streamGeneration.incrementAndGet();
         if (v380Client != null) { v380Client.stop(); v380Client = null; }
         if (rtspClient != null) { rtspClient.stop(); rtspClient = null; }
         if (mjpegClient != null) { mjpegClient.stop(); mjpegClient = null; }
         if (videoDecoder != null) { videoDecoder.release(); videoDecoder = null; }
         if (audioPlayer != null) { audioPlayer.release(); audioPlayer = null; }
+        latestMjpegFrame.set(null);
     }
 
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        stopAllStreams();
+    private boolean isUiAlive() {
+        return !isFinishing() && !isDestroyed();
+    }
+
+    private void runOnUiIfAlive(Runnable action) {
+        if (!isUiAlive()) return;
+        runOnUiThread(() -> {
+            if (isUiAlive()) action.run();
+        });
     }
 }

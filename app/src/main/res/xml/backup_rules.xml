@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Never back up encrypted or legacy camera credentials to cloud/ADB backup -->
+    <exclude domain="sharedpref" path="camlibre_prefs.xml" />
+    <exclude domain="sharedpref" path="." />
+</full-backup-content>

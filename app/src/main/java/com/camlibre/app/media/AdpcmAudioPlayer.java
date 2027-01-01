@@ -9,6 +9,8 @@ import android.media.AudioTrack;
  */
 public class AdpcmAudioPlayer {
 
+    private static final int MAX_PACKET_BYTES = 32 * 1024;
+
     private static final int[] INDEX_TABLE = {
             -1, -1, -1, -1, 2, 4, 6, 8,
             -1, -1, -1, -1, 2, 4, 6, 8
@@ -35,6 +37,7 @@ public class AdpcmAudioPlayer {
         try {
             int minBuf = AudioTrack.getMinBufferSize(
                     8000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) minBuf = 4096;
             track = new AudioTrack.Builder()
                     .setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -56,14 +59,24 @@ public class AdpcmAudioPlayer {
 
     public void setMuted(boolean muted) {
         this.muted = muted;
+        if (muted) {
+            resetDecoderState();
+        }
     }
 
     public boolean isMuted() {
         return muted;
     }
 
+    public synchronized void resetDecoderState() {
+        predictor = 0;
+        stepIndex = 0;
+    }
+
     public synchronized void playAdpcm(byte[] adpcm) {
-        if (muted || track == null || adpcm == null || adpcm.length == 0) return;
+        if (muted || track == null || adpcm == null || adpcm.length == 0 || adpcm.length > MAX_PACKET_BYTES) {
+            return;
+        }
         short[] pcm = decodeImaAdpcm(adpcm);
         try {
             track.write(pcm, 0, pcm.length);
@@ -71,9 +84,12 @@ public class AdpcmAudioPlayer {
     }
 
     public short[] decodeImaAdpcm(byte[] data) {
-        short[] out = new short[data.length * 2];
+        if (data == null || data.length == 0) return new short[0];
+        int len = Math.min(data.length, MAX_PACKET_BYTES);
+        short[] out = new short[len * 2];
         int outIdx = 0;
-        for (byte b : data) {
+        for (int i = 0; i < len; i++) {
+            byte b = data[i];
             out[outIdx++] = decodeNibble(b & 0x0F);
             out[outIdx++] = decodeNibble((b >> 4) & 0x0F);
         }
