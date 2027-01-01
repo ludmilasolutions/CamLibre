@@ -2,655 +2,643 @@ package com.camlibre.app.ui;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
-import android.graphics.Color;
+import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.os.Bundle;
-import android.text.InputType;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.camlibre.app.R;
-import com.camlibre.app.compatibility.DeviceCompatibilityEntry;
 import com.camlibre.app.discovery.CameraDiscoveryManager;
 import com.camlibre.app.discovery.NetworkScanner;
 import com.camlibre.app.engine.CameraEngine;
-import com.camlibre.app.engine.ProbeResult;
 import com.camlibre.app.model.CameraProfile;
-import com.camlibre.app.model.DiscoveredCamera;
-import com.camlibre.app.onboarding.SmartOnboardingController;
+import com.camlibre.app.protocol.MjpegClient;
 import com.camlibre.app.security.SecureCredentialCipher;
-import com.camlibre.app.security.UrlSanitizer;
+import com.camlibre.app.storage.AppPreferences;
+import com.camlibre.app.storage.CameraOrganizer;
 import com.camlibre.app.storage.CameraStore;
+import com.camlibre.app.storage.PreviewCacheManager;
+import com.camlibre.app.ui.design.AppLockManager;
+import com.camlibre.app.ui.design.CamLibreComponents;
+import com.camlibre.app.ui.design.ThemeManager;
+import com.camlibre.app.ui.design.ThemeManager.Palette;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
- * MainActivity decoupled from protocol implementations.
- * Uses CameraEngine, CameraDiscoveryManager, SmartOnboardingController,
- * and CameraCompatibilityRegistry exclusively.
+ * CamLibre v1.2.0 Main Shell (Fases D & E):
+ * - 3-tab bottom navigation: My Cameras | Recordings | Settings
+ * - Theme-aware (System / Dark / Light) & Edge-to-Edge Android 15 compatible
+ * - Search, Favorites, Location grouping, Card/Compact toggle, Tablet 2-column grid
+ * - Privacy-respecting bounded PreviewCacheManager & optional native App Lock
+ * - Zero background streams left open; zero fake demo cameras
  */
 public class MainActivity extends Activity {
 
+    private static final String STATE_TAB = "active_tab";
+    private static final String STATE_SEARCH = "search_query";
+    private static final String STATE_LOCATION = "location_filter";
+    private static final String STATE_SEARCH_OPEN = "search_open";
+    private static final String STATE_UNLOCKED = "app_unlocked";
+
+    private AppPreferences prefs;
+    private Palette palette;
     private CameraStore store;
-    private CameraEngine engine;
-    private CameraDiscoveryManager discoveryManager;
-    private SmartOnboardingController onboardingController;
+    private PreviewCacheManager previewCache;
+    private RecordingsSectionController recordingsController;
+    private SettingsSectionController settingsController;
 
-    private LinearLayout camerasContainer;
-    private LinearLayout scanStatusBox;
-    private LinearLayout discoveredContainer;
-    private ProgressBar scanProgress;
-    private TextView txtScanStatus;
-    private Button btnScan;
+    private FrameLayout rootFrame;
+    private LinearLayout mainColumn;
+    private LinearLayout toolbarSlot;
+    private LinearLayout contentHost;
+    private ScrollView contentScroll;
+    private CamLibreComponents.BottomNavBar bottomNav;
+    private View lockOverlay;
 
-    private final Map<String, View> discoveredRowMap = new HashMap<>();
+    private int activeTab = 0;
+    private String searchQuery = "";
+    private String locationFilter = CameraOrganizer.FILTER_ALL;
+    private boolean searchVisible = false;
+    private boolean appUnlocked = false;
+
+    private final ExecutorService snapshotExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "CamLibre-SnapRefresh");
+        t.setDaemon(true);
+        return t;
+    });
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        prefs = new AppPreferences(this);
+        palette = ThemeManager.applyActivityTheme(this, prefs);
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_main);
+        AppLockManager.applyRecentsPrivacyFlag(this, prefs.isAppLockEnabled());
+
+        if (savedInstanceState != null) {
+            activeTab = savedInstanceState.getInt(STATE_TAB, 0);
+            searchQuery = savedInstanceState.getString(STATE_SEARCH, "");
+            locationFilter = savedInstanceState.getString(STATE_LOCATION, CameraOrganizer.FILTER_ALL);
+            searchVisible = savedInstanceState.getBoolean(STATE_SEARCH_OPEN, false);
+            appUnlocked = savedInstanceState.getBoolean(STATE_UNLOCKED, false);
+        }
 
         store = new CameraStore(this);
-        engine = CameraEngine.getInstance();
-        discoveryManager = new CameraDiscoveryManager(this, engine.getConnectionManager());
-        onboardingController = new SmartOnboardingController(engine.getConnectionManager());
+        previewCache = new PreviewCacheManager(this);
+        recordingsController = new RecordingsSectionController(this, palette);
+        settingsController = new SettingsSectionController(this, palette, prefs, previewCache, recreate -> {
+            if (recreate) {
+                recreate();
+            } else {
+                renderActiveTab();
+            }
+        });
 
-        camerasContainer = findViewById(R.id.camerasContainer);
-        scanStatusBox = findViewById(R.id.scanStatusBox);
-        discoveredContainer = findViewById(R.id.discoveredContainer);
-        scanProgress = findViewById(R.id.scanProgress);
-        txtScanStatus = findViewById(R.id.txtScanStatus);
-        btnScan = findViewById(R.id.btnScan);
+        buildShell();
+        renderActiveTab();
 
-        btnScan.setOnClickListener(v -> confirmAndStartScan());
-        findViewById(R.id.btnAddCamera).setOnClickListener(v -> showSmartOnboardingDialog(null, null));
-        findViewById(R.id.btnCeshi).setOnClickListener(v -> showToolsMenuDialog());
-
-        renderSavedCameras();
+        if (prefs.isAppLockEnabled() && !appUnlocked) {
+            showAppLockOverlay();
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        renderSavedCameras();
+        AppLockManager.applyRecentsPrivacyFlag(this, prefs.isAppLockEnabled());
+        if (!prefs.isAppLockEnabled() || appUnlocked) {
+            renderActiveTab();
+        }
     }
 
     @Override
-    protected void onStop() {
-        super.onStop();
-        cancelActiveScan();
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(STATE_TAB, activeTab);
+        outState.putString(STATE_SEARCH, searchQuery);
+        outState.putString(STATE_LOCATION, locationFilter);
+        outState.putBoolean(STATE_SEARCH_OPEN, searchVisible);
+        outState.putBoolean(STATE_UNLOCKED, appUnlocked);
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        cancelActiveScan();
+        snapshotExecutor.shutdownNow();
+        if (recordingsController != null) recordingsController.shutdown();
     }
 
-    private void cancelActiveScan() {
-        if (discoveryManager != null) {
-            discoveryManager.cancel();
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == AppLockManager.REQ_DEVICE_CREDENTIAL) {
+            if (resultCode == RESULT_OK) {
+                unlockAppUi();
+            }
         }
-        if (btnScan != null) btnScan.setEnabled(true);
-        if (scanProgress != null) scanProgress.setVisibility(View.GONE);
     }
 
-    private boolean isUiAlive() {
-        return !isFinishing() && !isDestroyed();
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (searchVisible) {
+            searchVisible = false;
+            searchQuery = "";
+            renderActiveTab();
+            return;
+        }
+        if (activeTab != 0) {
+            activeTab = 0;
+            bottomNav.setSelectedTab(0);
+            renderActiveTab();
+            return;
+        }
+        super.onBackPressed();
     }
 
-    private void confirmAndStartScan() {
-        List<NetworkScanner.LanInterface> lans = CameraDiscoveryManager.listLocalInterfaces();
-        String lanDesc = lans.isEmpty()
-                ? "No se detectó una red Wi-Fi privada activa."
-                : ("Red local autorizada: " + lans.get(0).localIp + "/" + lans.get(0).prefixLength);
+    private void buildShell() {
+        rootFrame = new FrameLayout(this);
+        rootFrame.setBackgroundColor(palette.background);
 
-        new AlertDialog.Builder(this)
-                .setTitle("Confirmar descubrimiento local")
-                .setMessage(lanDesc + "\n\nCamLibre buscará cámaras únicamente dentro de tu red Wi-Fi local (ONVIF WS-Discovery, V380 UDP y puertos locales). Nunca escanea Internet ni prueba contraseñas automáticamente.")
-                .setPositiveButton("Iniciar escaneo", (d, w) -> startNetworkScan())
-                .setNegativeButton("Cancelar", null)
-                .show();
-    }
+        mainColumn = new LinearLayout(this);
+        mainColumn.setOrientation(LinearLayout.VERTICAL);
+        mainColumn.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-    private void startNetworkScan() {
-        cancelActiveScan();
-        discoveredContainer.removeAllViews();
-        discoveredRowMap.clear();
-        scanStatusBox.setVisibility(View.VISIBLE);
-        scanProgress.setVisibility(View.VISIBLE);
-        txtScanStatus.setText("Buscando cámaras en tu red Wi-Fi local...");
-        btnScan.setEnabled(false);
+        toolbarSlot = new LinearLayout(this);
+        toolbarSlot.setOrientation(LinearLayout.VERTICAL);
+        mainColumn.addView(toolbarSlot);
 
-        discoveryManager.startLocalScan(new NetworkScanner.Callback() {
-            @Override
-            public void onCameraFound(DiscoveredCamera camera) {
-                runOnUiThread(() -> {
-                    if (!isUiAlive()) return;
-                    addOrReplaceDiscoveredCameraRow(camera);
-                });
-            }
+        contentScroll = new ScrollView(this);
+        contentScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        contentScroll.setFillViewport(true);
 
-            @Override
-            public void onProgress(String message) {
-                runOnUiThread(() -> {
-                    if (!isUiAlive()) return;
-                    txtScanStatus.setText(message);
-                });
-            }
+        contentHost = new LinearLayout(this);
+        contentHost.setOrientation(LinearLayout.VERTICAL);
+        int pad = ThemeManager.dp(this, 16);
+        contentHost.setPadding(pad, ThemeManager.dp(this, 8), pad, ThemeManager.dp(this, 24));
+        contentScroll.addView(contentHost);
+        mainColumn.addView(contentScroll);
 
-            @Override
-            public void onFinished(int totalFound) {
-                runOnUiThread(() -> {
-                    if (!isUiAlive()) return;
-                    scanProgress.setVisibility(View.GONE);
-                    btnScan.setEnabled(true);
-                    if (totalFound == 0) {
-                        txtScanStatus.setText("No se detectaron dispositivos automáticamente en la LAN. Podés agregarla manualmente con '+ Agregar'.");
-                    } else {
-                        txtScanStatus.setText("Se encontraron " + totalFound + " dispositivo(s). Tocá 'Configurar' para autenticar y probar conexión:");
-                    }
-                });
-            }
+        bottomNav = new CamLibreComponents.BottomNavBar(this, palette, tabIdx -> {
+            if (activeTab == tabIdx) return;
+            activeTab = tabIdx;
+            renderActiveTab();
         });
+        bottomNav.setSelectedTab(activeTab);
+        mainColumn.addView(bottomNav.root);
+
+        rootFrame.addView(mainColumn);
+        setContentView(rootFrame);
+
+        ThemeManager.applyEdgeToEdgePadding(toolbarSlot, bottomNav.root);
     }
 
-    private void addOrReplaceDiscoveredCameraRow(DiscoveredCamera cam) {
-        String key = cam.getUniqueKey();
-        View old = discoveredRowMap.get(key);
-        if (old != null) discoveredContainer.removeView(old);
+    private void renderActiveTab() {
+        toolbarSlot.removeAllViews();
+        contentHost.removeAllViews();
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackgroundResource(R.drawable.bg_input);
-        int pad = dp(10);
-        row.setPadding(pad, pad, pad, pad);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(6);
-        row.setLayoutParams(lp);
+        if (!ThemeManager.shouldReduceMotion(this, prefs)) {
+            contentHost.setAlpha(0f);
+            contentHost.animate().alpha(1f).setDuration(ThemeManager.ANIM_FAST_MS).start();
+        }
 
-        TextView info = new TextView(this);
-        info.setText(cam.getSummary());
-        info.setTextColor(cam.verified ? Color.parseColor("#F1F5F9") : Color.parseColor("#CBD5E1"));
-        info.setTextSize(12.5f);
-        info.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button btnUse = new Button(this);
-        btnUse.setText("Configurar");
-        btnUse.setAllCaps(false);
-        btnUse.setTextSize(12f);
-        btnUse.setTextColor(Color.parseColor("#06121A"));
-        btnUse.setBackgroundResource(R.drawable.bg_btn_primary);
-        btnUse.setContentDescription("Configurar dispositivo " + cam.ip);
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(42));
-        btnLp.leftMargin = dp(8);
-        btnUse.setLayoutParams(btnLp);
-        btnUse.setPadding(dp(12), 0, dp(12), 0);
-        btnUse.setOnClickListener(v -> showSmartOnboardingDialog(null, cam));
-
-        row.addView(info);
-        row.addView(btnUse);
-        discoveredRowMap.put(key, row);
-        discoveredContainer.addView(row);
+        if (activeTab == 0) {
+            renderCamerasTab();
+        } else if (activeTab == 1) {
+            toolbarSlot.addView(CamLibreComponents.createToolbar(
+                    this, palette, getString(R.string.recordings_title), null, false));
+            contentHost.addView(recordingsController.buildView());
+        } else {
+            toolbarSlot.addView(CamLibreComponents.createToolbar(
+                    this, palette, getString(R.string.settings_title), null, false));
+            contentHost.addView(settingsController.buildView());
+        }
     }
 
-    private void renderSavedCameras() {
-        camerasContainer.removeAllViews();
-        List<CameraProfile> list = store.loadAll();
+    // =========================================================================
+    // Tab 0 — My Cameras (Fase E)
+    // =========================================================================
+    private void renderCamerasTab() {
+        List<CameraProfile> allCameras = store.loadAll();
+        boolean compact = prefs.getCameraViewMode() == AppPreferences.CameraViewMode.COMPACT;
 
+        String countSubtitle = allCameras.isEmpty()
+                ? getString(R.string.brand_tagline)
+                : getResources().getQuantityString(R.plurals.cameras_count_summary, allCameras.size(), allCameras.size());
+
+        View btnSearch = CamLibreComponents.createIconButton(
+                this, palette, R.drawable.ic_cl_search,
+                getString(R.string.action_search_cameras),
+                searchVisible ? palette.primary : palette.textPrimary,
+                v -> {
+                    searchVisible = !searchVisible;
+                    if (!searchVisible) searchQuery = "";
+                    renderActiveTab();
+                });
+
+        View btnViewToggle = CamLibreComponents.createIconButton(
+                this, palette, compact ? R.drawable.ic_cl_grid : R.drawable.ic_cl_list,
+                getString(R.string.action_toggle_view),
+                palette.textPrimary,
+                v -> {
+                    prefs.setCameraViewMode(compact
+                            ? AppPreferences.CameraViewMode.CARDS
+                            : AppPreferences.CameraViewMode.COMPACT);
+                    renderActiveTab();
+                });
+
+        View btnAdd = CamLibreComponents.createIconButton(
+                this, palette, R.drawable.ic_cl_add,
+                getString(R.string.action_add_camera),
+                palette.primary,
+                v -> startActivity(new Intent(this, OnboardingActivity.class)));
+
+        toolbarSlot.addView(CamLibreComponents.createToolbar(
+                this, palette, getString(R.string.app_name), countSubtitle, true,
+                btnSearch, btnViewToggle, btnAdd));
+
+        // Security warning if Keystore had a transient error
         if (store.getLastError() != null) {
             TextView warn = new TextView(this);
-            warn.setText("Aviso de seguridad: " + store.getLastError());
-            warn.setTextColor(Color.parseColor("#F59E0B"));
+            warn.setText(getString(R.string.security_notice_title) + ": " + store.getLastError());
+            warn.setTextColor(palette.warning);
             warn.setTextSize(12.5f);
-            warn.setBackgroundResource(R.drawable.bg_card);
-            warn.setPadding(dp(12), dp(10), dp(12), dp(10));
+            warn.setBackground(ThemeManager.roundedRect(
+                    ThemeManager.withAlpha(palette.warning, 26), palette.warning,
+                    ThemeManager.dp(this, 1), ThemeManager.dp(this, 12)));
+            int p = ThemeManager.dp(this, 12);
+            warn.setPadding(p, p, p, p);
             LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            wlp.bottomMargin = dp(10);
+            wlp.bottomMargin = ThemeManager.dp(this, 10);
             warn.setLayoutParams(wlp);
-            camerasContainer.addView(warn);
+            contentHost.addView(warn);
         }
 
-        if (list.isEmpty()) {
-            LinearLayout empty = new LinearLayout(this);
-            empty.setOrientation(LinearLayout.VERTICAL);
-            empty.setBackgroundResource(R.drawable.bg_card);
-            int p = dp(18);
-            empty.setPadding(p, p, p, p);
+        // Honest local Wi-Fi status notice if no private LAN interface detected
+        List<NetworkScanner.LanInterface> lans = CameraDiscoveryManager.listLocalInterfaces();
+        if (lans.isEmpty() && !allCameras.isEmpty()) {
+            TextView noWifi = new TextView(this);
+            noWifi.setText("○ " + getString(R.string.empty_no_wifi_title) + " — " + getString(R.string.empty_no_wifi_body));
+            noWifi.setTextColor(palette.textSecondary);
+            noWifi.setTextSize(12f);
+            noWifi.setBackground(ThemeManager.roundedRect(
+                    palette.surface, palette.divider, ThemeManager.dp(this, 1), ThemeManager.dp(this, 10)));
+            int p = ThemeManager.dp(this, 10);
+            noWifi.setPadding(p, p, p, p);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            nlp.bottomMargin = ThemeManager.dp(this, 10);
+            noWifi.setLayoutParams(nlp);
+            contentHost.addView(noWifi);
+        }
 
-            TextView title = new TextView(this);
-            title.setText("Todavía no agregaste cámaras");
-            title.setTextColor(Color.parseColor("#F1F5F9"));
-            title.setTextSize(16f);
-            title.setTypeface(null, Typeface.BOLD);
-
-            TextView desc = new TextView(this);
-            desc.setText(
-                    "1. Conectá tu celular al mismo Wi-Fi local que tu cámara.\n" +
-                    "2. Tocá 'Escanear Wi-Fi' para descubrir dispositivos ONVIF/V380 en tu LAN.\n" +
-                    "3. Tocá '+ Agregar' para usar el Asistente Inteligente (IP, ONVIF, RTSP/RTSPS, V380 o HTTP/MJPEG) con prueba de conexión antes de guardar.\n\n" +
-                    "Privacidad: credenciales cifradas con Android Keystore (AES-256-GCM), sin publicidad y sin nube obligatoria."
-            );
-            desc.setTextColor(Color.parseColor("#94A3B8"));
-            desc.setTextSize(13f);
-            desc.setPadding(0, dp(8), 0, 0);
-
-            empty.addView(title);
-            empty.addView(desc);
-            camerasContainer.addView(empty);
+        if (allCameras.isEmpty()) {
+            contentHost.addView(CamLibreComponents.createEmptyState(
+                    this, palette, R.drawable.ic_cl_camera,
+                    getString(R.string.empty_cameras_title),
+                    getString(R.string.empty_cameras_body),
+                    getString(R.string.empty_cameras_cta),
+                    v -> startActivity(new Intent(this, OnboardingActivity.class))));
             return;
         }
 
-        for (CameraProfile cam : list) {
-            camerasContainer.addView(buildCameraCard(cam));
+        // Collapsible search input
+        if (searchVisible) {
+            EditText etSearch = new EditText(this);
+            etSearch.setHint(getString(R.string.search_hint));
+            etSearch.setText(searchQuery);
+            etSearch.setTextColor(palette.textPrimary);
+            etSearch.setHintTextColor(palette.textSecondary);
+            etSearch.setSingleLine(true);
+            etSearch.setMinHeight(ThemeManager.dp(this, 48));
+            etSearch.setBackground(ThemeManager.roundedRect(
+                    palette.surface, palette.primary, ThemeManager.dp(this, 1), ThemeManager.dp(this, 12)));
+            etSearch.setPadding(ThemeManager.dp(this, 14), ThemeManager.dp(this, 10),
+                    ThemeManager.dp(this, 14), ThemeManager.dp(this, 10));
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            slp.bottomMargin = ThemeManager.dp(this, 10);
+            etSearch.setLayoutParams(slp);
+            etSearch.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    searchQuery = s != null ? s.toString() : "";
+                    rebuildCameraListOnly(allCameras);
+                }
+                @Override public void afterTextChanged(Editable s) {}
+            });
+            contentHost.addView(etSearch);
+        }
+
+        // Horizontal filter chips: All, Favorites, Dynamic Locations, Sort button
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setPadding(0, 0, 0, ThemeManager.dp(this, 12));
+
+        chipRow.addView(CamLibreComponents.createFilterChip(
+                this, palette, getString(R.string.filter_all_locations),
+                CameraOrganizer.FILTER_ALL.equals(locationFilter),
+                v -> { locationFilter = CameraOrganizer.FILTER_ALL; renderActiveTab(); }));
+        chipRow.addView(CamLibreComponents.createFilterChip(
+                this, palette, "★ " + getString(R.string.filter_favorites),
+                CameraOrganizer.FILTER_FAVORITES.equals(locationFilter),
+                v -> { locationFilter = CameraOrganizer.FILTER_FAVORITES; renderActiveTab(); }));
+
+        for (String loc : CameraOrganizer.extractDistinctLocations(allCameras)) {
+            chipRow.addView(CamLibreComponents.createFilterChip(
+                    this, palette, loc, loc.equalsIgnoreCase(locationFilter),
+                    v -> { locationFilter = loc; renderActiveTab(); }));
+        }
+
+        chipRow.addView(CamLibreComponents.createFilterChip(
+                this, palette, getString(R.string.action_sort) + ": " + sortLabel(prefs.getSortOrder()),
+                false, v -> showSortPicker()));
+
+        chipScroll.addView(chipRow);
+        contentHost.addView(chipScroll);
+
+        LinearLayout listWrap = new LinearLayout(this);
+        listWrap.setId(View.generateViewId());
+        listWrap.setTag("camera_list_wrap");
+        listWrap.setOrientation(LinearLayout.VERTICAL);
+        contentHost.addView(listWrap);
+
+        populateCameraList(listWrap, allCameras);
+    }
+
+    private void rebuildCameraListOnly(List<CameraProfile> allCameras) {
+        View v = contentHost.findViewWithTag("camera_list_wrap");
+        if (v instanceof LinearLayout) {
+            populateCameraList((LinearLayout) v, allCameras);
         }
     }
 
-    private View buildCameraCard(CameraProfile cam) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundResource(R.drawable.bg_card);
-        int p = dp(14);
-        card.setPadding(p, p, p, p);
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        cardLp.bottomMargin = dp(12);
-        card.setLayoutParams(cardLp);
+    private void populateCameraList(LinearLayout container, List<CameraProfile> allCameras) {
+        container.removeAllViews();
+        List<CameraProfile> visible = CameraOrganizer.filterAndSort(
+                allCameras, searchQuery, locationFilter, prefs.getSortOrder());
 
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView nameView = new TextView(this);
-        nameView.setText(cam.name);
-        nameView.setTextColor(Color.parseColor("#F1F5F9"));
-        nameView.setTextSize(17f);
-        nameView.setTypeface(null, Typeface.BOLD);
-        nameView.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView badge = new TextView(this);
-        badge.setText(cam.protocol);
-        badge.setTextColor(Color.parseColor("#00D4AA"));
-        badge.setTextSize(11f);
-        badge.setTypeface(null, Typeface.BOLD);
-        badge.setBackgroundResource(R.drawable.bg_chip);
-        badge.setPadding(dp(8), dp(3), dp(8), dp(3));
-
-        top.addView(nameView);
-        top.addView(badge);
-
-        TextView sub = new TextView(this);
-        sub.setText(cam.getSubtitle());
-        sub.setTextColor(Color.parseColor("#94A3B8"));
-        sub.setTextSize(12.5f);
-        sub.setPadding(0, dp(4), 0, dp(4));
-
-        card.addView(top);
-        card.addView(sub);
-
-        if (cam.verifiedCapabilities != null) {
-            TextView caps = new TextView(this);
-            caps.setText("Capacidades: " + cam.verifiedCapabilities.toShortSummary());
-            caps.setTextColor(Color.parseColor("#38BDF8"));
-            caps.setTextSize(11.5f);
-            caps.setPadding(0, 0, 0, dp(8));
-            card.addView(caps);
-        }
-
-        if (cam.credentialDecryptFailed) {
-            TextView err = new TextView(this);
-            err.setText("⚠ Error de Keystore: volvé a ingresar la contraseña en Editar.");
-            err.setTextColor(Color.parseColor("#F59E0B"));
-            err.setTextSize(12f);
-            err.setPadding(0, 0, 0, dp(8));
-            card.addView(err);
-        }
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-
-        Button btnWatch = new Button(this);
-        btnWatch.setText("▶ Ver en vivo");
-        btnWatch.setAllCaps(false);
-        btnWatch.setTextSize(13f);
-        btnWatch.setTypeface(null, Typeface.BOLD);
-        btnWatch.setTextColor(Color.parseColor("#06121A"));
-        btnWatch.setBackgroundResource(R.drawable.bg_btn_primary);
-        btnWatch.setContentDescription("Ver cámara " + cam.name + " en vivo");
-        LinearLayout.LayoutParams watchLp = new LinearLayout.LayoutParams(0, dp(48), 2f);
-        watchLp.rightMargin = dp(8);
-        btnWatch.setLayoutParams(watchLp);
-        btnWatch.setOnClickListener(v -> openStream(cam));
-
-        Button btnEdit = new Button(this);
-        btnEdit.setText("Editar");
-        btnEdit.setAllCaps(false);
-        btnEdit.setTextSize(12.5f);
-        btnEdit.setTextColor(Color.parseColor("#F1F5F9"));
-        btnEdit.setBackgroundResource(R.drawable.bg_btn_secondary);
-        btnEdit.setContentDescription("Editar cámara " + cam.name);
-        LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        editLp.rightMargin = dp(8);
-        btnEdit.setLayoutParams(editLp);
-        btnEdit.setOnClickListener(v -> showSmartOnboardingDialog(cam, null));
-
-        Button btnDel = new Button(this);
-        btnDel.setText("Borrar");
-        btnDel.setAllCaps(false);
-        btnDel.setTextSize(12.5f);
-        btnDel.setTextColor(Color.parseColor("#F87171"));
-        btnDel.setBackgroundResource(R.drawable.bg_btn_secondary);
-        btnDel.setContentDescription("Borrar cámara " + cam.name);
-        btnDel.setLayoutParams(new LinearLayout.LayoutParams(0, dp(48), 1f));
-        btnDel.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("Eliminar cámara")
-                .setMessage("¿Eliminar '" + cam.name + "'?")
-                .setPositiveButton("Eliminar", (d, w) -> {
-                    try {
-                        store.delete(cam.id);
-                        renderSavedCameras();
-                    } catch (SecureCredentialCipher.CredentialCryptoException e) {
-                        Toast.makeText(this, "Error de Keystore al actualizar perfiles", Toast.LENGTH_LONG).show();
-                    }
-                })
-                .setNegativeButton("Cancelar", null)
-                .show());
-
-        actions.addView(btnWatch);
-        actions.addView(btnEdit);
-        actions.addView(btnDel);
-
-        card.addView(actions);
-        return card;
-    }
-
-    private void openStream(CameraProfile cam) {
-        Intent intent = new Intent(this, StreamActivity.class);
-        intent.putExtra(StreamActivity.EXTRA_CAMERA_ID, cam.id);
-        startActivity(intent);
-    }
-
-    /**
-     * Smart Camera Onboarding wizard dialog (Fase I) with pre-save Test Connection button,
-     * capability preview, and friendly Spanish error classification.
-     */
-    private void showSmartOnboardingDialog(CameraProfile existing, DiscoveredCamera discovered) {
-        final CameraProfile draft = existing != null ? existing : new CameraProfile();
-        if (discovered != null) {
-            draft.name = discovered.label;
-            draft.protocol = discovered.protocol;
-            draft.ip = discovered.ip;
-            draft.port = discovered.port;
-            draft.deviceId = discovered.deviceId;
-            draft.mac = discovered.mac;
-            draft.onvifEndpoint = discovered.onvifXAddr;
-            draft.streamUrl = discovered.suggestedUrl;
-        }
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(18);
-        form.setPadding(pad, dp(10), pad, dp(10));
-        scroll.addView(form);
-
-        EditText edtName = addInput(form, "Nombre de la cámara", draft.name, InputType.TYPE_CLASS_TEXT);
-
-        form.addView(makeLabel("Modo de conexión"));
-        Spinner spMode = new Spinner(this);
-        SmartOnboardingController.OnboardingMode[] modes = SmartOnboardingController.OnboardingMode.values();
-        String[] modeLabels = new String[modes.length];
-        for (int i = 0; i < modes.length; i++) modeLabels[i] = modes[i].label;
-        spMode.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, modeLabels));
-
-        if (CameraProfile.PROTO_ONVIF.equals(draft.protocol)) spMode.setSelection(1);
-        else if (CameraProfile.PROTO_RTSP.equals(draft.protocol) || CameraProfile.PROTO_RTSPS.equals(draft.protocol)) spMode.setSelection(2);
-        else if (CameraProfile.PROTO_V380.equals(draft.protocol)) spMode.setSelection(3);
-        else if (CameraProfile.PROTO_MJPEG.equals(draft.protocol)) spMode.setSelection(4);
-        else spMode.setSelection(0);
-        form.addView(spMode);
-
-        LinearLayout ipBox = new LinearLayout(this);
-        ipBox.setOrientation(LinearLayout.VERTICAL);
-        EditText edtIp = addInput(ipBox, "IP local (IPv4/IPv6 o hostname local)", draft.ip, InputType.TYPE_CLASS_TEXT);
-        EditText edtPort = addInput(ipBox, "Puerto (80 ONVIF / 8800 V380 / 554 RTSP)",
-                String.valueOf(draft.port > 0 ? draft.port : 80), InputType.TYPE_CLASS_NUMBER);
-        EditText edtDevId = addInput(ipBox, "Device ID (solo requerido para V380)", draft.deviceId, InputType.TYPE_CLASS_NUMBER);
-        form.addView(ipBox);
-
-        LinearLayout onvifBox = new LinearLayout(this);
-        onvifBox.setOrientation(LinearLayout.VERTICAL);
-        EditText edtOnvif = addInput(onvifBox, "Endpoint ONVIF (ej. http://192.168.1.50/onvif/device_service)",
-                draft.onvifEndpoint, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        form.addView(onvifBox);
-
-        LinearLayout urlBox = new LinearLayout(this);
-        urlBox.setOrientation(LinearLayout.VERTICAL);
-        EditText edtUrl = addInput(urlBox, "URL del stream (rtsp://, rtsps://, http:// o https://)",
-                draft.streamUrl, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        form.addView(urlBox);
-
-        EditText edtUser = addInput(form, "Usuario autorizado del dispositivo", draft.username, InputType.TYPE_CLASS_TEXT);
-        EditText edtPass = addInput(form, "Contraseña del dispositivo (cifrada con Keystore)", draft.password,
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-
-        form.addView(makeLabel("Calidad predeterminada"));
-        Spinner spQuality = new Spinner(this);
-        spQuality.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
-                new String[]{ "Alta (Stream principal / HD)", "Fluida (Stream secundario / SD)" }));
-        spQuality.setSelection(draft.hdQuality ? 0 : 1);
-        form.addView(spQuality);
-
-        // Pre-save Test Connection button + live result card
-        Button btnTest = new Button(this);
-        btnTest.setText("🔍 Probar conexión y detectar capacidades");
-        btnTest.setAllCaps(false);
-        btnTest.setTextColor(Color.parseColor("#06121A"));
-        btnTest.setBackgroundResource(R.drawable.bg_btn_primary);
-        LinearLayout.LayoutParams testLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
-        testLp.topMargin = dp(12);
-        btnTest.setLayoutParams(testLp);
-        form.addView(btnTest);
-
-        TextView txtTestResult = new TextView(this);
-        txtTestResult.setTextSize(12.5f);
-        txtTestResult.setTextColor(Color.parseColor("#94A3B8"));
-        txtTestResult.setPadding(0, dp(8), 0, dp(4));
-        txtTestResult.setText("Tip: probá la conexión antes de guardar para verificar modelo, streams reales y capacidades.");
-        form.addView(txtTestResult);
-
-        TextView secNotice = new TextView(this);
-        secNotice.setText("Seguridad: usá CamLibre solo con dispositivos propios o autorizados en redes Wi-Fi locales de confianza.");
-        secNotice.setTextSize(11f);
-        secNotice.setTextColor(Color.parseColor("#F59E0B"));
-        secNotice.setPadding(0, dp(6), 0, dp(4));
-        form.addView(secNotice);
-
-        spMode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                SmartOnboardingController.OnboardingMode m = modes[pos];
-                ipBox.setVisibility((m == SmartOnboardingController.OnboardingMode.AUTO_BY_IP
-                        || m == SmartOnboardingController.OnboardingMode.V380
-                        || m == SmartOnboardingController.OnboardingMode.ONVIF) ? View.VISIBLE : View.GONE);
-                onvifBox.setVisibility(m == SmartOnboardingController.OnboardingMode.ONVIF ? View.VISIBLE : View.GONE);
-                urlBox.setVisibility((m == SmartOnboardingController.OnboardingMode.RTSP
-                        || m == SmartOnboardingController.OnboardingMode.MJPEG) ? View.VISIBLE : View.GONE);
-                edtDevId.setVisibility((m == SmartOnboardingController.OnboardingMode.V380
-                        || m == SmartOnboardingController.OnboardingMode.AUTO_BY_IP) ? View.VISIBLE : View.GONE);
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
-
-        Runnable populateDraftFromUi = () -> {
-            SmartOnboardingController.OnboardingMode m = modes[spMode.getSelectedItemPosition()];
-            draft.name = edtName.getText().toString().trim();
-            if (draft.name.isEmpty()) draft.name = "Mi Cámara";
-            draft.ip = edtIp.getText().toString().trim();
-            try {
-                int p = Integer.parseInt(edtPort.getText().toString().trim());
-                draft.port = (p > 0 && p <= 65535) ? p : (m == SmartOnboardingController.OnboardingMode.V380 ? 8800 : 80);
-            } catch (Exception e) {
-                draft.port = (m == SmartOnboardingController.OnboardingMode.V380 ? 8800 : 80);
-            }
-            draft.deviceId = edtDevId.getText().toString().trim();
-            draft.onvifEndpoint = edtOnvif.getText().toString().trim();
-            draft.streamUrl = edtUrl.getText().toString().trim();
-            draft.username = edtUser.getText().toString().trim();
-            if (draft.username.isEmpty()) draft.username = "admin";
-            draft.password = edtPass.getText().toString();
-            draft.hdQuality = spQuality.getSelectedItemPosition() == 0;
-
-            if (m == SmartOnboardingController.OnboardingMode.ONVIF) draft.protocol = CameraProfile.PROTO_ONVIF;
-            else if (m == SmartOnboardingController.OnboardingMode.RTSP) {
-                draft.protocol = draft.streamUrl.toLowerCase().startsWith("rtsps://")
-                        ? CameraProfile.PROTO_RTSPS : CameraProfile.PROTO_RTSP;
-            } else if (m == SmartOnboardingController.OnboardingMode.V380) draft.protocol = CameraProfile.PROTO_V380;
-            else if (m == SmartOnboardingController.OnboardingMode.MJPEG) draft.protocol = CameraProfile.PROTO_MJPEG;
-            else draft.protocol = CameraProfile.PROTO_ONVIF;
-            draft.normalizeCredentialsFromUrl();
-        };
-
-        btnTest.setOnClickListener(v -> {
-            populateDraftFromUi.run();
-            SmartOnboardingController.OnboardingMode m = modes[spMode.getSelectedItemPosition()];
-            btnTest.setEnabled(false);
-            txtTestResult.setTextColor(Color.parseColor("#38BDF8"));
-            txtTestResult.setText("Probando conexión con el dispositivo...");
-
-            onboardingController.testAndEnrichAsync(draft, m, 6000, (ProbeResult res, CameraProfile enriched) ->
-                    runOnUiThread(() -> {
-                        if (!isUiAlive()) return;
-                        btnTest.setEnabled(true);
-                        if (res.success) {
-                            txtTestResult.setTextColor(Color.parseColor("#00D4AA"));
-                            String devTitle = (!res.manufacturer.isEmpty() ? res.manufacturer + " " + res.model : res.protocol.displayName).trim();
-                            txtTestResult.setText("✓ Conexión verificada (" + devTitle + ")\n"
-                                    + "Protocolo: " + res.protocol.displayName + "\n"
-                                    + "Capacidades: " + res.capabilities.toShortSummary() + "\n"
-                                    + "Streams detectados: " + res.streams.size());
-                            if (!enriched.name.isEmpty()) edtName.setText(enriched.name);
-                            if (!enriched.streamUrl.isEmpty()) edtUrl.setText(enriched.streamUrl);
-                            if (!enriched.onvifEndpoint.isEmpty()) edtOnvif.setText(enriched.onvifEndpoint);
-                        } else {
-                            txtTestResult.setTextColor(Color.parseColor("#F87171"));
-                            String errMsg = res.error != null ? res.error.userMessage : "No se pudo conectar";
-                            txtTestResult.setText("✗ " + errMsg);
-                        }
+        if (visible.isEmpty()) {
+            container.addView(CamLibreComponents.createEmptyState(
+                    this, palette, R.drawable.ic_cl_search,
+                    getString(R.string.empty_search_title),
+                    getString(R.string.empty_search_body),
+                    getString(R.string.filter_all_locations),
+                    v -> {
+                        searchQuery = "";
+                        locationFilter = CameraOrganizer.FILTER_ALL;
+                        renderActiveTab();
                     }));
-        });
+            return;
+        }
 
-        new AlertDialog.Builder(this)
-                .setTitle(existing == null ? "Asistente Inteligente de Cámara" : "Editar Cámara")
-                .setView(scroll)
-                .setPositiveButton("Guardar", (dialog, which) -> {
-                    populateDraftFromUi.run();
-                    String targetHost = draft.getTargetHost();
-                    if (!targetHost.isEmpty() && !UrlSanitizer.isPrivateLanHost(targetHost)) {
-                        Toast.makeText(this, "Advertencia: '" + targetHost + "' no es una IP local privada.", Toast.LENGTH_LONG).show();
+        boolean compact = prefs.getCameraViewMode() == AppPreferences.CameraViewMode.COMPACT;
+        boolean previewsEnabled = prefs.isPreviewsEnabled();
+        boolean twoColumns = !compact && getResources().getConfiguration().screenWidthDp >= 600;
+
+        CamLibreComponents.CameraCardCallbacks callbacks = new CamLibreComponents.CameraCardCallbacks() {
+            @Override public void onOpen(CameraProfile camera) {
+                Intent i = new Intent(MainActivity.this, StreamActivity.class);
+                i.putExtra(StreamActivity.EXTRA_CAMERA_ID, camera.id);
+                startActivity(i);
+            }
+
+            @Override public void onToggleFavorite(CameraProfile camera) {
+                camera.favorite = !camera.favorite;
+                try {
+                    store.upsert(camera);
+                    renderActiveTab();
+                } catch (SecureCredentialCipher.CredentialCryptoException e) {
+                    Toast.makeText(MainActivity.this, e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            }
+
+            @Override public void onMenu(CameraProfile camera, View anchor) {
+                showCameraContextSheet(camera);
+            }
+        };
+
+        if (twoColumns) {
+            for (int i = 0; i < visible.size(); i += 2) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                for (int j = 0; j < 2; j++) {
+                    int idx = i + j;
+                    if (idx < visible.size()) {
+                        CameraProfile cam = visible.get(idx);
+                        View card = buildCardFor(cam, false, previewsEnabled, callbacks);
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                        if (j == 0) lp.rightMargin = ThemeManager.dp(this, 6);
+                        else lp.leftMargin = ThemeManager.dp(this, 6);
+                        lp.bottomMargin = ThemeManager.dp(this, 12);
+                        card.setLayoutParams(lp);
+                        row.addView(card);
+                    } else {
+                        View spacer = new View(this);
+                        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+                        row.addView(spacer);
                     }
-                    try {
-                        store.upsert(draft);
-                        renderSavedCameras();
-                        Toast.makeText(this, "Cámara guardada con credenciales cifradas", Toast.LENGTH_SHORT).show();
-                    } catch (SecureCredentialCipher.CredentialCryptoException e) {
-                        Toast.makeText(this, "No se pudo cifrar con Android Keystore: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+                container.addView(row);
+            }
+        } else {
+            for (CameraProfile cam : visible) {
+                container.addView(buildCardFor(cam, compact, previewsEnabled, callbacks));
+            }
+        }
+    }
+
+    private View buildCardFor(CameraProfile cam, boolean compact, boolean previewsEnabled,
+                              CamLibreComponents.CameraCardCallbacks cb) {
+        Bitmap preview = (!compact && previewsEnabled) ? previewCache.loadPreviewBitmap(cam.id) : null;
+        long ts = preview != null ? previewCache.getPreviewTimestampMs(cam.id) : 0L;
+        boolean recActive = CameraEngine.getInstance().getConnectionManager().getActiveSession(cam.id) != null
+                && CameraEngine.getInstance().getConnectionManager().getActiveSession(cam.id).isRecording();
+        return CamLibreComponents.createCameraCard(
+                this, palette, cam, compact, previewsEnabled, preview, ts, recActive, cb);
+    }
+
+    private void showCameraContextSheet(CameraProfile cam) {
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+
+        final Dialog[] dlgHolder = new Dialog[1];
+        actions.addView(CamLibreComponents.createSettingsRow(
+                this, palette, getString(R.string.card_action_open), cam.getSubtitle(), null, v -> {
+                    if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+                    Intent i = new Intent(this, StreamActivity.class);
+                    i.putExtra(StreamActivity.EXTRA_CAMERA_ID, cam.id);
+                    startActivity(i);
+                }));
+        actions.addView(CamLibreComponents.createSettingsRow(
+                this, palette, getString(R.string.menu_rename), null, null, v -> {
+                    if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+                    showRenameDialog(cam);
+                }));
+        actions.addView(CamLibreComponents.createSettingsRow(
+                this, palette, getString(R.string.menu_edit), null, null, v -> {
+                    if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+                    Intent i = new Intent(this, OnboardingActivity.class);
+                    i.putExtra(OnboardingActivity.EXTRA_EDIT_CAMERA_ID, cam.id);
+                    startActivity(i);
+                }));
+        if (prefs.isPreviewsEnabled() && cam.snapshotUrl != null && !cam.snapshotUrl.isEmpty()) {
+            actions.addView(CamLibreComponents.createSettingsRow(
+                    this, palette, getString(R.string.menu_refresh_preview), null, null, v -> {
+                        if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+                        refreshSnapshotPreviewAsync(cam);
+                    }));
+        }
+        actions.addView(CamLibreComponents.createSettingsRow(
+                this, palette, getString(R.string.menu_delete), null, null, v -> {
+                    if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+                    CamLibreComponents.showConfirmationDialog(
+                            this,
+                            getString(R.string.confirm_delete_camera_title),
+                            getString(R.string.confirm_delete_camera_msg, cam.name),
+                            getString(R.string.action_delete),
+                            () -> {
+                                try {
+                                    store.delete(cam.id);
+                                    previewCache.deletePreview(cam.id);
+                                    renderActiveTab();
+                                } catch (SecureCredentialCipher.CredentialCryptoException e) {
+                                    Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+                                }
+                            });
+                }));
+        dlgHolder[0] = CamLibreComponents.showBottomSheet(this, palette, cam.name, actions);
+    }
+
+    private void showRenameDialog(CameraProfile cam) {
+        EditText et = new EditText(this);
+        et.setText(cam.name);
+        et.setSingleLine(true);
+        int pad = ThemeManager.dp(this, 16);
+        et.setPadding(pad, pad, pad, pad);
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.menu_rename))
+                .setView(et)
+                .setPositiveButton(getString(R.string.action_save), (d, w) -> {
+                    String n = et.getText().toString().trim();
+                    if (!n.isEmpty()) {
+                        cam.name = n;
+                        try {
+                            store.upsert(cam);
+                            renderActiveTab();
+                        } catch (SecureCredentialCipher.CredentialCryptoException e) {
+                            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+                        }
                     }
                 })
-                .setNegativeButton("Cancelar", null)
+                .setNegativeButton(getString(R.string.action_cancel), null)
                 .show();
     }
 
-    private void showToolsMenuDialog() {
-        String[] options = {
-                "Desbloquear RTSP en V380 (ceshi.ini)",
-                "Ver guía de compatibilidad de marcas (21 familias)"
+    private void refreshSnapshotPreviewAsync(CameraProfile cam) {
+        snapshotExecutor.execute(() -> {
+            Bitmap bmp = MjpegClient.fetchSingleSnapshot(cam.snapshotUrl, cam.username, cam.password, 4000);
+            if (bmp != null) {
+                previewCache.savePreviewBitmap(cam.id, bmp);
+                bmp.recycle();
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) renderActiveTab();
+                });
+            }
+        });
+    }
+
+    private String sortLabel(AppPreferences.SortOrder o) {
+        if (o == AppPreferences.SortOrder.NAME_ASC) return getString(R.string.sort_name_asc);
+        if (o == AppPreferences.SortOrder.LOCATION) return getString(R.string.sort_location);
+        return getString(R.string.sort_favorites_first);
+    }
+
+    private void showSortPicker() {
+        String[] labels = {
+                getString(R.string.sort_favorites_first),
+                getString(R.string.sort_name_asc),
+                getString(R.string.sort_location)
+        };
+        AppPreferences.SortOrder[] orders = {
+                AppPreferences.SortOrder.FAVORITES_FIRST,
+                AppPreferences.SortOrder.NAME_ASC,
+                AppPreferences.SortOrder.LOCATION
         };
         new AlertDialog.Builder(this)
-                .setTitle("Herramientas y Compatibilidad")
-                .setItems(options, (d, which) -> {
-                    if (which == 0) showCeshiHelperDialog();
-                    else showCompatibilityRegistryDialog();
+                .setTitle(getString(R.string.action_sort))
+                .setItems(labels, (d, which) -> {
+                    prefs.setSortOrder(orders[which]);
+                    renderActiveTab();
                 })
                 .show();
     }
 
-    private void showCompatibilityRegistryDialog() {
-        StringBuilder sb = new StringBuilder();
-        for (DeviceCompatibilityEntry e : engine.getCompatibilityRegistry().getAll()) {
-            sb.append("• ").append(e.vendorOrPlatform)
-                    .append(" [").append(e.status.label).append("]\n")
-                    .append("  Protocolos: ").append(e.documentedProtocols.isEmpty() ? "Ninguno abierto" : e.documentedProtocols).append("\n")
-                    .append("  Nota: ").append(e.limitations).append("\n\n");
+    // =========================================================================
+    // Native App Lock Overlay (Fase J & P)
+    // =========================================================================
+    private void showAppLockOverlay() {
+        if (lockOverlay != null) return;
+        LinearLayout overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay.setGravity(Gravity.CENTER);
+        overlay.setBackgroundColor(palette.background);
+        int pad = ThemeManager.dp(this, 24);
+        overlay.setPadding(pad, pad, pad, pad);
+        overlay.setClickable(true);
+        overlay.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        overlay.addView(CamLibreComponents.createEmptyState(
+                this, palette, R.drawable.ic_cl_lock,
+                getString(R.string.lock_title),
+                getString(R.string.lock_subtitle),
+                getString(R.string.lock_button),
+                v -> triggerAppUnlock()));
+
+        lockOverlay = overlay;
+        rootFrame.addView(overlay);
+        triggerAppUnlock();
+    }
+
+    private void triggerAppUnlock() {
+        AppLockManager.promptUnlock(this, new AppLockManager.AuthCallback() {
+            @Override public void onUnlocked() {
+                runOnUiThread(MainActivity.this::unlockAppUi);
+            }
+            @Override public void onFailedOrCancelled(String reason) {
+                // Keep lock overlay visible; user can retry with Unlock button
+            }
+        });
+    }
+
+    private void unlockAppUi() {
+        appUnlocked = true;
+        if (lockOverlay != null) {
+            rootFrame.removeView(lockOverlay);
+            lockOverlay = null;
         }
-        new AlertDialog.Builder(this)
-                .setTitle("Registro de Compatibilidad (v1.1.0)")
-                .setMessage(sb.toString())
-                .setPositiveButton("Cerrar", null)
-                .show();
-    }
-
-    private void showCeshiHelperDialog() {
-        String msg = "Algunas cámaras V380 Pro traen RTSP/ONVIF desactivado de fábrica y cifran el puerto 8800.\n\n" +
-                "Si tu cámara tiene ranura microSD y firmware compatible, podés habilitar RTSP estándar:\n\n" +
-                "1. Tocá 'Exportar ceshi.ini' abajo.\n" +
-                "2. Copiá 'ceshi.ini' a la raíz de la microSD.\n" +
-                "3. Encendé la cámara con la microSD 3 minutos.\n" +
-                "4. Borrá 'ceshi.ini' y reiniciá la cámara.\n" +
-                "5. Usá '+ Agregar' en modo ONVIF o RTSP.";
-
-        new AlertDialog.Builder(this)
-                .setTitle("Habilitar RTSP en V380 Pro")
-                .setMessage(msg)
-                .setPositiveButton("Exportar ceshi.ini", (d, w) -> {
-                    try {
-                        String path = CameraStore.exportCeshiIni(this);
-                        Toast.makeText(this, "Guardado en: " + path, Toast.LENGTH_LONG).show();
-                    } catch (Exception e) {
-                        Toast.makeText(this, "Error al exportar: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                    }
-                })
-                .setNegativeButton("Cerrar", null)
-                .show();
-    }
-
-    private TextView makeLabel(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(12f);
-        tv.setTextColor(Color.parseColor("#94A3B8"));
-        tv.setPadding(0, dp(8), 0, dp(2));
-        return tv;
-    }
-
-    private EditText addInput(LinearLayout parent, String label, String initial, int inputType) {
-        parent.addView(makeLabel(label));
-        EditText et = new EditText(this);
-        et.setText(initial != null ? initial : "");
-        et.setInputType(inputType);
-        et.setSingleLine(true);
-        parent.addView(et);
-        return et;
-    }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+        renderActiveTab();
     }
 }
