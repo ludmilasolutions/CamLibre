@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CamLibre</string>
+    <string name="app_tagline">Visor Universal de Cámaras Wi-Fi • Sin Publicidad</string>
+    <string name="btn_scan">Escanear Wi-Fi</string>
+    <string name="btn_add">+ Agregar</string>
+    <string name="btn_ceshi">Activar RTSP (V380)</string>
+</resources>

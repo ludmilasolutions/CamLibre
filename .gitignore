@@ -1,0 +1,8 @@
+build/
+*.jks
+*.keystore
+*.class
+*.dex
+.DS_Store
+*.iml
+.idea/
