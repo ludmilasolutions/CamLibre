@@ -24,9 +24,13 @@ import com.camlibre.app.R;
 import com.camlibre.app.discovery.NetworkScanner;
 import com.camlibre.app.model.CameraProfile;
 import com.camlibre.app.model.DiscoveredCamera;
+import com.camlibre.app.security.SecureCredentialCipher;
+import com.camlibre.app.security.UrlSanitizer;
 import com.camlibre.app.storage.CameraStore;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class MainActivity extends Activity {
 
@@ -39,6 +43,7 @@ public class MainActivity extends Activity {
     private Button btnScan;
 
     private NetworkScanner activeScanner;
+    private final Map<String, View> discoveredRowMap = new HashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -67,49 +72,85 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        cancelActiveScan();
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (activeScanner != null) activeScanner.cancel();
+        cancelActiveScan();
+    }
+
+    private void cancelActiveScan() {
+        if (activeScanner != null) {
+            activeScanner.cancel();
+            activeScanner = null;
+        }
+        if (btnScan != null) {
+            btnScan.setEnabled(true);
+        }
+        if (scanProgress != null) {
+            scanProgress.setVisibility(View.GONE);
+        }
+    }
+
+    private boolean isUiAlive() {
+        return !isFinishing() && !isDestroyed();
     }
 
     private void startNetworkScan() {
-        if (activeScanner != null) {
-            activeScanner.cancel();
-        }
+        cancelActiveScan();
         discoveredContainer.removeAllViews();
+        discoveredRowMap.clear();
         scanStatusBox.setVisibility(View.VISIBLE);
         scanProgress.setVisibility(View.VISIBLE);
-        txtScanStatus.setText("Buscando cámaras V380 Pro, ONVIF y RTSP en tu Wi-Fi...");
+        txtScanStatus.setText("Buscando cámaras en tu red Wi-Fi local...");
         btnScan.setEnabled(false);
 
-        activeScanner = new NetworkScanner(this);
-        activeScanner.scanAsync(new NetworkScanner.Callback() {
+        final NetworkScanner scanner = new NetworkScanner(this);
+        activeScanner = scanner;
+        scanner.scanAsync(new NetworkScanner.Callback() {
             @Override
             public void onCameraFound(DiscoveredCamera camera) {
-                runOnUiThread(() -> addDiscoveredCameraRow(camera));
+                runOnUiThread(() -> {
+                    if (!isUiAlive() || activeScanner != scanner) return;
+                    addOrReplaceDiscoveredCameraRow(camera);
+                });
             }
 
             @Override
             public void onProgress(String message) {
-                runOnUiThread(() -> txtScanStatus.setText(message));
+                runOnUiThread(() -> {
+                    if (!isUiAlive() || activeScanner != scanner) return;
+                    txtScanStatus.setText(message);
+                });
             }
 
             @Override
             public void onFinished(int totalFound) {
                 runOnUiThread(() -> {
+                    if (!isUiAlive() || activeScanner != scanner) return;
                     scanProgress.setVisibility(View.GONE);
                     btnScan.setEnabled(true);
                     if (totalFound == 0) {
-                        txtScanStatus.setText("No se detectaron cámaras automáticamente. Verificá que estés en el mismo Wi-Fi o agregala manualmente.");
+                        txtScanStatus.setText("No se detectaron cámaras automáticamente en la LAN. Verificá tu Wi-Fi o agregala manualmente.");
                     } else {
-                        txtScanStatus.setText("Se encontraron " + totalFound + " cámara(s). Tocá una para configurarla:");
+                        txtScanStatus.setText("Se encontraron " + totalFound + " dispositivo(s). Verificá las credenciales al agregar:");
                     }
                 });
             }
         });
     }
 
-    private void addDiscoveredCameraRow(DiscoveredCamera cam) {
+    private void addOrReplaceDiscoveredCameraRow(DiscoveredCamera cam) {
+        String key = cam.getUniqueKey();
+        View old = discoveredRowMap.get(key);
+        if (old != null) {
+            discoveredContainer.removeView(old);
+        }
+
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -123,18 +164,18 @@ public class MainActivity extends Activity {
 
         TextView info = new TextView(this);
         info.setText(cam.getSummary());
-        info.setTextColor(Color.parseColor("#F1F5F9"));
-        info.setTextSize(13f);
-        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        info.setLayoutParams(infoLp);
+        info.setTextColor(cam.verified ? Color.parseColor("#F1F5F9") : Color.parseColor("#CBD5E1"));
+        info.setTextSize(12.5f);
+        info.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         Button btnUse = new Button(this);
-        btnUse.setText("Usar");
+        btnUse.setText("Configurar");
         btnUse.setAllCaps(false);
         btnUse.setTextSize(12f);
         btnUse.setTextColor(Color.parseColor("#06121A"));
         btnUse.setBackgroundResource(R.drawable.bg_btn_primary);
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34));
+        btnUse.setContentDescription("Configurar dispositivo " + cam.ip);
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(42));
         btnLp.leftMargin = dp(8);
         btnUse.setLayoutParams(btnLp);
         btnUse.setPadding(dp(12), 0, dp(12), 0);
@@ -142,12 +183,27 @@ public class MainActivity extends Activity {
 
         row.addView(info);
         row.addView(btnUse);
+        discoveredRowMap.put(key, row);
         discoveredContainer.addView(row);
     }
 
     private void renderSavedCameras() {
         camerasContainer.removeAllViews();
         List<CameraProfile> list = store.loadAll();
+
+        if (store.getLastError() != null) {
+            TextView warn = new TextView(this);
+            warn.setText("Aviso de seguridad: " + store.getLastError());
+            warn.setTextColor(Color.parseColor("#F59E0B"));
+            warn.setTextSize(12.5f);
+            warn.setBackgroundResource(R.drawable.bg_card);
+            warn.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            wlp.bottomMargin = dp(10);
+            warn.setLayoutParams(wlp);
+            camerasContainer.addView(warn);
+        }
 
         if (list.isEmpty()) {
             LinearLayout empty = new LinearLayout(this);
@@ -164,10 +220,10 @@ public class MainActivity extends Activity {
 
             TextView desc = new TextView(this);
             desc.setText(
-                    "1. Conectá tu celular al mismo Wi-Fi que tu cámara V380 Pro.\n" +
-                    "2. Tocá 'Escanear Wi-Fi' para detectar la IP y el Device ID automáticamente.\n" +
-                    "3. También podés agregar cualquier cámara RTSP, ONVIF o HTTP/MJPEG tocando '+ Agregar'.\n\n" +
-                    "Nota V380 Pro: usá la contraseña del dispositivo (no la de tu cuenta V380). Si nunca la cambiaste, podés fijarla una vez en V380 Pro → Ajustes → Contraseña del dispositivo."
+                    "1. Conectá tu celular al mismo Wi-Fi local que tu cámara.\n" +
+                    "2. Tocá 'Escanear Wi-Fi' para detectar dispositivos en tu LAN privada.\n" +
+                    "3. También podés agregar cámaras V380 Pro, RTSP o HTTP/MJPEG tocando '+ Agregar'.\n\n" +
+                    "Seguridad: tus contraseñas se cifran con Android Keystore (AES-256-GCM) y nunca se respaldan en la nube. Usá protocolos heredados (V380/RTSP/HTTP) únicamente en redes Wi-Fi locales de confianza."
             );
             desc.setTextColor(Color.parseColor("#94A3B8"));
             desc.setTextSize(13f);
@@ -195,7 +251,6 @@ public class MainActivity extends Activity {
         cardLp.bottomMargin = dp(12);
         card.setLayoutParams(cardLp);
 
-        // Header row: name + protocol badge
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -222,9 +277,20 @@ public class MainActivity extends Activity {
         sub.setText(cam.getSubtitle());
         sub.setTextColor(Color.parseColor("#94A3B8"));
         sub.setTextSize(12.5f);
-        sub.setPadding(0, dp(4), 0, dp(12));
+        sub.setPadding(0, dp(4), 0, dp(8));
 
-        // Action buttons
+        card.addView(top);
+        card.addView(sub);
+
+        if (cam.credentialDecryptFailed) {
+            TextView err = new TextView(this);
+            err.setText("⚠ Error de Keystore: volvé a ingresar la contraseña en Editar.");
+            err.setTextColor(Color.parseColor("#F59E0B"));
+            err.setTextSize(12f);
+            err.setPadding(0, 0, 0, dp(8));
+            card.addView(err);
+        }
+
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
 
@@ -235,7 +301,8 @@ public class MainActivity extends Activity {
         btnWatch.setTypeface(null, Typeface.BOLD);
         btnWatch.setTextColor(Color.parseColor("#06121A"));
         btnWatch.setBackgroundResource(R.drawable.bg_btn_primary);
-        LinearLayout.LayoutParams watchLp = new LinearLayout.LayoutParams(0, dp(40), 2f);
+        btnWatch.setContentDescription("Ver cámara " + cam.name + " en vivo");
+        LinearLayout.LayoutParams watchLp = new LinearLayout.LayoutParams(0, dp(48), 2f);
         watchLp.rightMargin = dp(8);
         btnWatch.setLayoutParams(watchLp);
         btnWatch.setOnClickListener(v -> openStream(cam));
@@ -246,7 +313,8 @@ public class MainActivity extends Activity {
         btnEdit.setTextSize(12.5f);
         btnEdit.setTextColor(Color.parseColor("#F1F5F9"));
         btnEdit.setBackgroundResource(R.drawable.bg_btn_secondary);
-        LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        btnEdit.setContentDescription("Editar cámara " + cam.name);
+        LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         editLp.rightMargin = dp(8);
         btnEdit.setLayoutParams(editLp);
         btnEdit.setOnClickListener(v -> showCameraEditorDialog(cam, null));
@@ -257,13 +325,18 @@ public class MainActivity extends Activity {
         btnDel.setTextSize(12.5f);
         btnDel.setTextColor(Color.parseColor("#F87171"));
         btnDel.setBackgroundResource(R.drawable.bg_btn_secondary);
-        btnDel.setLayoutParams(new LinearLayout.LayoutParams(0, dp(40), 1f));
+        btnDel.setContentDescription("Borrar cámara " + cam.name);
+        btnDel.setLayoutParams(new LinearLayout.LayoutParams(0, dp(48), 1f));
         btnDel.setOnClickListener(v -> new AlertDialog.Builder(this)
                 .setTitle("Eliminar cámara")
                 .setMessage("¿Eliminar '" + cam.name + "'?")
                 .setPositiveButton("Eliminar", (d, w) -> {
-                    store.delete(cam.id);
-                    renderSavedCameras();
+                    try {
+                        store.delete(cam.id);
+                        renderSavedCameras();
+                    } catch (SecureCredentialCipher.CredentialCryptoException e) {
+                        Toast.makeText(this, "Error de Keystore al actualizar perfiles", Toast.LENGTH_LONG).show();
+                    }
                 })
                 .setNegativeButton("Cancelar", null)
                 .show());
@@ -272,8 +345,6 @@ public class MainActivity extends Activity {
         actions.addView(btnEdit);
         actions.addView(btnDel);
 
-        card.addView(top);
-        card.addView(sub);
         card.addView(actions);
         return card;
     }
@@ -305,8 +376,7 @@ public class MainActivity extends Activity {
 
         EditText edtName = addInput(form, "Nombre de la cámara", draft.name, InputType.TYPE_CLASS_TEXT);
 
-        TextView lblProto = makeLabel("Protocolo");
-        form.addView(lblProto);
+        form.addView(makeLabel("Protocolo"));
         Spinner spProto = new Spinner(this);
         String[] protos = {
                 "V380 Pro (LAN Puerto 8800)",
@@ -320,29 +390,36 @@ public class MainActivity extends Activity {
         else spProto.setSelection(0);
         form.addView(spProto);
 
-        // V380-specific fields container
         LinearLayout v380Box = new LinearLayout(this);
         v380Box.setOrientation(LinearLayout.VERTICAL);
-        EditText edtIp = addInput(v380Box, "IP de la cámara (ej. 192.168.1.50)", draft.ip, InputType.TYPE_CLASS_TEXT);
+        EditText edtIp = addInput(v380Box, "IP local de la cámara (ej. 192.168.1.50)", draft.ip, InputType.TYPE_CLASS_TEXT);
         EditText edtPort = addInput(v380Box, "Puerto TCP (por defecto 8800)", String.valueOf(draft.port > 0 ? draft.port : 8800), InputType.TYPE_CLASS_NUMBER);
-        EditText edtDevId = addInput(v380Box, "Device ID (número de 8 dígitos de la etiqueta/app)", draft.deviceId, InputType.TYPE_CLASS_NUMBER);
+        EditText edtDevId = addInput(v380Box, "Device ID (número de 8 dígitos del equipo)", draft.deviceId, InputType.TYPE_CLASS_NUMBER);
         form.addView(v380Box);
 
-        // URL-specific fields container (RTSP / MJPEG)
         LinearLayout urlBox = new LinearLayout(this);
         urlBox.setOrientation(LinearLayout.VERTICAL);
-        EditText edtUrl = addInput(urlBox, "URL del stream (rtsp://... o http://...)", draft.streamUrl, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        EditText edtUrl = addInput(urlBox, "URL del stream (sin contraseña incrustada)", draft.streamUrl,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
 
         TextView presetHint = new TextView(this);
-        presetHint.setText("Ejemplos: rtsp://192.168.1.50:554/live/ch00_0 (V380) • /stream1 (Tapo) • http://192.168.1.50:81/stream (MJPEG)");
+        presetHint.setText("Rutas comunes (verificar según tu modelo): rtsp://IP:554/live/ch00_0 • /stream1 • http://IP:8080/mjpeg");
         presetHint.setTextSize(11.5f);
         presetHint.setTextColor(Color.parseColor("#94A3B8"));
         presetHint.setPadding(0, dp(4), 0, dp(4));
         urlBox.addView(presetHint);
         form.addView(urlBox);
 
-        EditText edtUser = addInput(form, "Usuario (por defecto admin)", draft.username, InputType.TYPE_CLASS_TEXT);
-        EditText edtPass = addInput(form, "Contraseña del dispositivo", draft.password, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText edtUser = addInput(form, "Usuario del dispositivo (por defecto admin)", draft.username, InputType.TYPE_CLASS_TEXT);
+        EditText edtPass = addInput(form, "Contraseña del dispositivo (se cifra con Keystore)", draft.password,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+
+        TextView secNotice = new TextView(this);
+        secNotice.setText("Aviso: V380 LAN, RTSP y HTTP transmiten video sin cifrado TLS en la red local. Usá CamLibre únicamente en redes Wi-Fi confiables y con dispositivos propios o autorizados.");
+        secNotice.setTextSize(11f);
+        secNotice.setTextColor(Color.parseColor("#F59E0B"));
+        secNotice.setPadding(0, dp(10), 0, dp(4));
+        form.addView(secNotice);
 
         spProto.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
@@ -382,7 +459,8 @@ public class MainActivity extends Activity {
                         draft.protocol = CameraProfile.PROTO_V380;
                         draft.ip = edtIp.getText().toString().trim();
                         try {
-                            draft.port = Integer.parseInt(edtPort.getText().toString().trim());
+                            int parsedPort = Integer.parseInt(edtPort.getText().toString().trim());
+                            draft.port = (parsedPort > 0 && parsedPort <= 65535) ? parsedPort : 8800;
                         } catch (Exception e) {
                             draft.port = 8800;
                         }
@@ -402,31 +480,41 @@ public class MainActivity extends Activity {
                         draft.protocol = CameraProfile.PROTO_MJPEG;
                         draft.streamUrl = edtUrl.getText().toString().trim();
                         if (!draft.streamUrl.startsWith("http://") && !draft.streamUrl.startsWith("https://")) {
-                            Toast.makeText(this, "La URL HTTP/MJPEG debe empezar con http://", Toast.LENGTH_LONG).show();
+                            Toast.makeText(this, "La URL HTTP/MJPEG debe empezar con http:// o https://", Toast.LENGTH_LONG).show();
                             return;
                         }
                     }
 
-                    store.upsert(draft);
-                    renderSavedCameras();
-                    Toast.makeText(this, "Cámara guardada", Toast.LENGTH_SHORT).show();
+                    draft.normalizeCredentialsFromUrl();
+                    String targetHost = draft.getTargetHost();
+                    if (!targetHost.isEmpty() && !UrlSanitizer.isPrivateLanHost(targetHost)) {
+                        Toast.makeText(this, "Advertencia: '" + targetHost + "' no es una IP de red local privada.", Toast.LENGTH_LONG).show();
+                    }
+
+                    try {
+                        store.upsert(draft);
+                        renderSavedCameras();
+                        Toast.makeText(this, "Cámara guardada con credenciales cifradas", Toast.LENGTH_SHORT).show();
+                    } catch (SecureCredentialCipher.CredentialCryptoException e) {
+                        Toast.makeText(this, "No se pudo cifrar con Android Keystore: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    }
                 })
                 .setNegativeButton("Cancelar", null)
                 .show();
     }
 
     private void showCeshiHelperDialog() {
-        String msg = "Algunas cámaras V380 Pro traen RTSP/ONVIF oculto de fábrica y cifran el puerto 8800.\n\n" +
-                "Si tu cámara tiene ranura microSD, podés desbloquear RTSP estándar para siempre:\n\n" +
+        String msg = "Algunas cámaras V380 Pro traen RTSP/ONVIF desactivado de fábrica y cifran el puerto 8800.\n\n" +
+                "Si tu cámara tiene ranura microSD y firmware compatible, podés habilitar RTSP estándar:\n\n" +
                 "1. Tocá 'Exportar ceshi.ini' abajo.\n" +
                 "2. Copiá el archivo 'ceshi.ini' a la raíz de la tarjeta microSD.\n" +
                 "3. Apagá la cámara, insertá la microSD y encendela 3 minutos.\n" +
                 "4. Apagala, borrá 'ceshi.ini' de la microSD y encendela.\n" +
-                "5. Agregala en CamLibre en modo RTSP con:\n" +
-                "   rtsp://IP_CAMARA:554/live/ch00_0";
+                "5. Agregala en CamLibre en modo RTSP (ej. rtsp://IP_CAMARA:554/live/ch00_0).\n\n" +
+                "Nota: los firmwares más recientes pueden ignorar ceshi.ini; CamLibre no elude cifrados del fabricante.";
 
         new AlertDialog.Builder(this)
-                .setTitle("Desbloquear RTSP en V380 Pro")
+                .setTitle("Habilitar RTSP en V380 Pro")
                 .setMessage(msg)
                 .setPositiveButton("Exportar ceshi.ini", (d, w) -> {
                     try {

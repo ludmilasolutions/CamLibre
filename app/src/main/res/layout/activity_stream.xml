@@ -10,13 +10,15 @@
         android:id="@+id/videoSurface"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_gravity="center" />
+        android:layout_gravity="center"
+        android:contentDescription="Vista de video en vivo" />
 
     <!-- Fallback ImageView for HTTP MJPEG / Snapshots -->
     <ImageView
         android:id="@+id/mjpegView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:contentDescription="Vista de video MJPEG en vivo"
         android:scaleType="fitCenter"
         android:visibility="gone" />
 
@@ -57,13 +59,14 @@
         android:background="#99000000"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="12dp">
+        android:padding="10dp">
 
         <Button
             android:id="@+id/btnBack"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="48dp"
             android:background="@drawable/bg_overlay_pill"
+            android:contentDescription="Volver a la lista de cámaras"
             android:paddingLeft="14dp"
             android:paddingRight="14dp"
             android:text="← Volver"
@@ -74,7 +77,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -99,10 +102,25 @@
         </LinearLayout>
 
         <Button
+            android:id="@+id/btnDiagnostics"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_overlay_pill"
+            android:contentDescription="Abrir informe de diagnóstico local sanitizado"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
+            android:text="Diag"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+
+        <Button
             android:id="@+id/btnQuality"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="48dp"
             android:background="@drawable/bg_overlay_pill"
+            android:contentDescription="Alternar calidad HD o SD"
             android:paddingLeft="12dp"
             android:paddingRight="12dp"
             android:text="HD"
@@ -128,8 +146,9 @@
         <Button
             android:id="@+id/btnPtzUp"
             android:layout_width="48dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:background="@drawable/bg_btn_secondary"
+            android:contentDescription="Mover cámara hacia arriba"
             android:text="▲"
             android:textColor="@color/text_primary"
             android:textSize="16sp" />
@@ -144,9 +163,10 @@
             <Button
                 android:id="@+id/btnPtzLeft"
                 android:layout_width="48dp"
-                android:layout_height="44dp"
+                android:layout_height="48dp"
                 android:layout_marginEnd="12dp"
                 android:background="@drawable/bg_btn_secondary"
+                android:contentDescription="Mover cámara a la izquierda"
                 android:text="◀"
                 android:textColor="@color/text_primary"
                 android:textSize="16sp" />
@@ -154,9 +174,10 @@
             <Button
                 android:id="@+id/btnPtzRight"
                 android:layout_width="48dp"
-                android:layout_height="44dp"
+                android:layout_height="48dp"
                 android:layout_marginStart="12dp"
                 android:background="@drawable/bg_btn_secondary"
+                android:contentDescription="Mover cámara a la derecha"
                 android:text="▶"
                 android:textColor="@color/text_primary"
                 android:textSize="16sp" />
@@ -165,8 +186,9 @@
         <Button
             android:id="@+id/btnPtzDown"
             android:layout_width="48dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:background="@drawable/bg_btn_secondary"
+            android:contentDescription="Mover cámara hacia abajo"
             android:text="▼"
             android:textColor="@color/text_primary"
             android:textSize="16sp" />
@@ -186,10 +208,11 @@
         <Button
             android:id="@+id/btnSnapshot"
             android:layout_width="0dp"
-            android:layout_height="42dp"
+            android:layout_height="48dp"
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
             android:background="@drawable/bg_btn_secondary"
+            android:contentDescription="Guardar captura de foto en galería"
             android:text="Foto"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
@@ -198,11 +221,12 @@
         <Button
             android:id="@+id/btnRecord"
             android:layout_width="0dp"
-            android:layout_height="42dp"
+            android:layout_height="48dp"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
             android:background="@drawable/bg_btn_secondary"
+            android:contentDescription="Iniciar o detener grabación MP4 solo video"
             android:text="Grabar"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
@@ -211,11 +235,12 @@
         <Button
             android:id="@+id/btnAudio"
             android:layout_width="0dp"
-            android:layout_height="42dp"
+            android:layout_height="48dp"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
             android:background="@drawable/bg_btn_secondary"
+            android:contentDescription="Activar o silenciar audio en vivo"
             android:text="Audio: Off"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
@@ -224,11 +249,12 @@
         <Button
             android:id="@+id/btnLight"
             android:layout_width="0dp"
-            android:layout_height="42dp"
+            android:layout_height="48dp"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
             android:background="@drawable/bg_btn_secondary"
+            android:contentDescription="Cambiar modo de luz de la cámara"
             android:text="Luz: Auto"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
@@ -237,10 +263,11 @@
         <Button
             android:id="@+id/btnPtzToggle"
             android:layout_width="0dp"
-            android:layout_height="42dp"
+            android:layout_height="48dp"
             android:layout_marginStart="4dp"
             android:layout_weight="1"
             android:background="@drawable/bg_btn_secondary"
+            android:contentDescription="Mostrar u ocultar controles PTZ"
             android:text="PTZ"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"

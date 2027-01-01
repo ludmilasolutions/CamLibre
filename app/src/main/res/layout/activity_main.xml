@@ -39,8 +39,9 @@
         <Button
             android:id="@+id/btnCeshi"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="48dp"
             android:background="@drawable/bg_btn_secondary"
+            android:contentDescription="Ayuda para activar RTSP en cámaras V380 mediante ceshi.ini"
             android:paddingLeft="12dp"
             android:paddingRight="12dp"
             android:text="RTSP V380"
@@ -59,10 +60,11 @@
         <Button
             android:id="@+id/btnScan"
             android:layout_width="0dp"
-            android:layout_height="46dp"
+            android:layout_height="48dp"
             android:layout_marginEnd="8dp"
             android:layout_weight="1"
             android:background="@drawable/bg_btn_primary"
+            android:contentDescription="Escanear red Wi-Fi local en busca de cámaras"
             android:text="@string/btn_scan"
             android:textAllCaps="false"
             android:textColor="@color/text_on_accent"
@@ -72,10 +74,11 @@
         <Button
             android:id="@+id/btnAddCamera"
             android:layout_width="0dp"
-            android:layout_height="46dp"
+            android:layout_height="48dp"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:background="@drawable/bg_btn_secondary"
+            android:contentDescription="Agregar nueva cámara manualmente"
             android:text="@string/btn_add"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
@@ -130,9 +133,9 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:paddingBottom="8dp"
-        android:text="MIS CÁMARAS"
+        android:text="MIS CÁMARAS (CREDENCIALES CIFRADAS CON KEYSTORE)"
         android:textColor="@color/text_secondary"
-        android:textSize="12sp"
+        android:textSize="11.5sp"
         android:textStyle="bold" />
 
     <ScrollView
