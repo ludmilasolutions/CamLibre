@@ -53,6 +53,11 @@ public class JSONObject {
         return fallback;
     }
 
+    public JSONObject optJSONObject(String name) {
+        Object v = map.get(name);
+        return (v instanceof JSONObject) ? (JSONObject) v : null;
+    }
+
     @Override
     public String toString() {
         StringBuilder sb = new StringBuilder("{");

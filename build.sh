@@ -8,8 +8,8 @@ set -euo pipefail
 #   ./build.sh --mode release   # signed release build (requires env vars, never auto-generates key)
 
 MODE="debug"
-VERSION_CODE="${CAMLIBRE_VERSION_CODE:-2}"
-VERSION_NAME="${CAMLIBRE_VERSION_NAME:-1.0.1}"
+VERSION_CODE="${CAMLIBRE_VERSION_CODE:-3}"
+VERSION_NAME="${CAMLIBRE_VERSION_NAME:-1.1.0}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
