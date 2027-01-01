@@ -91,12 +91,14 @@ import java.util.concurrent.atomic.AtomicReference;
 public class StreamActivity extends Activity implements SurfaceHolder.Callback {
 
     public static final String EXTRA_CAMERA_ID = "camera_id";
+    public static final String EXTRA_GROUP_CAMERA_IDS = "group_camera_ids";
     private static final float MIN_DIGITAL_ZOOM = 1.0f;
     private static final float MAX_DIGITAL_ZOOM = 4.0f;
 
     private AppPreferences prefs;
     private Palette palette;
     private CameraProfile camera;
+    private java.util.ArrayList<String> groupCameraIds = new java.util.ArrayList<>();
     private CameraStore store;
     private PreviewCacheManager previewCache;
     private CameraConnectionManager connectionManager;
@@ -187,6 +189,11 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
         connectionManager = CameraEngine.getInstance().getConnectionManager();
 
         String camId = getIntent().getStringExtra(EXTRA_CAMERA_ID);
+        java.util.ArrayList<String> incomingGroup = getIntent().getStringArrayListExtra(EXTRA_GROUP_CAMERA_IDS);
+        if (incomingGroup != null) {
+            groupCameraIds.clear();
+            groupCameraIds.addAll(incomingGroup);
+        }
         camera = store.findById(camId);
         if (camera == null) {
             Toast.makeText(this, getString(R.string.empty_search_title), Toast.LENGTH_SHORT).show();
@@ -215,6 +222,7 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
         videoSurface = new SurfaceView(this);
         videoSurface.setLayoutParams(new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        videoSurface.getHolder().addCallback(this);
 
         mjpegView = new ImageView(this);
         mjpegView.setLayoutParams(new FrameLayout.LayoutParams(
@@ -226,8 +234,6 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
         if (isMjpeg) {
             videoSurface.setVisibility(View.GONE);
             mjpegView.setVisibility(View.VISIBLE);
-        } else {
-            videoSurface.getHolder().addCallback(this);
         }
         videoViewport.addView(videoSurface);
         videoViewport.addView(mjpegView);
@@ -316,6 +322,35 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
 
         topHud.addView(btnBack);
         topHud.addView(titleCol);
+        if (groupCameraIds.size() > 1) {
+            Button btnPrev = new Button(this);
+            btnPrev.setText("◀");
+            btnPrev.setTextColor(Color.WHITE);
+            btnPrev.setTextSize(13f);
+            btnPrev.setMinWidth(ThemeManager.dp(this, 48));
+            btnPrev.setMinHeight(ThemeManager.dp(this, 48));
+            btnPrev.setContentDescription(getString(R.string.focus_prev_camera));
+            btnPrev.setBackground(ThemeManager.rippleRounded(0xFF1C2430, 0xFF334155, ThemeManager.dp(this, 1), ThemeManager.dp(this, 10), 0x44438CFF));
+            btnPrev.setOnClickListener(v -> switchFocusedCamera(-1));
+
+            Button btnNext = new Button(this);
+            btnNext.setText("▶");
+            btnNext.setTextColor(Color.WHITE);
+            btnNext.setTextSize(13f);
+            btnNext.setMinWidth(ThemeManager.dp(this, 48));
+            btnNext.setMinHeight(ThemeManager.dp(this, 48));
+            btnNext.setContentDescription(getString(R.string.focus_next_camera));
+            btnNext.setBackground(ThemeManager.rippleRounded(0xFF1C2430, 0xFF334155, ThemeManager.dp(this, 1), ThemeManager.dp(this, 10), 0x44438CFF));
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, ThemeManager.dp(this, 48));
+            nlp.leftMargin = ThemeManager.dp(this, 4);
+            nlp.rightMargin = ThemeManager.dp(this, 4);
+            btnNext.setLayoutParams(nlp);
+            btnNext.setOnClickListener(v -> switchFocusedCamera(1));
+
+            topHud.addView(btnPrev);
+            topHud.addView(btnNext);
+        }
         topHud.addView(btnDiag);
         topHud.addView(btnEditCam);
         root.addView(topHud);
@@ -584,6 +619,39 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback {
             ptzControlView.applyCapabilities(c);
             if (!c.ptz) ptzControlView.setVisibility(View.GONE);
         });
+    }
+
+    private void switchFocusedCamera(int delta) {
+        if (groupCameraIds.size() < 2 || camera == null) return;
+        int idx = groupCameraIds.indexOf(camera.id);
+        if (idx < 0) idx = 0;
+        int nextIdx = (idx + delta + groupCameraIds.size()) % groupCameraIds.size();
+        CameraProfile nextCam = store.findById(groupCameraIds.get(nextIdx));
+        if (nextCam == null || nextCam.id.equals(camera.id)) return;
+
+        // Cleanly stop PTZ and close current session before opening next (prevents duplicate connections)
+        ptzControlView.forceStop();
+        ptzControlView.setVisibility(View.GONE);
+        stopEverything(true);
+        resetDigitalZoom();
+        userPaused = false;
+        btnPlayPause.setImageResource(R.drawable.ic_cl_pause);
+
+        camera = nextCam;
+        txtCamTitle.setText(camera.name);
+        txtTelemetry.setText(camera.protocol + " • " + getString(R.string.status_connecting));
+        txtLiveBadge.setVisibility(View.GONE);
+        btnQuality.setText(camera.hdQuality ? "HD" : "SD");
+
+        boolean isMjpeg = camera.getCameraProtocol() == CameraProtocol.MJPEG;
+        videoSurface.setVisibility(isMjpeg ? View.GONE : View.VISIBLE);
+        mjpegView.setVisibility(isMjpeg ? View.VISIBLE : View.GONE);
+        if (isMjpeg) mjpegView.setImageDrawable(null);
+
+        applyCapabilitiesToUi(camera.verifiedCapabilities != null
+                ? camera.verifiedCapabilities
+                : CameraCapabilities.none());
+        maybeStartStream();
     }
 
     private void togglePlayPause() {

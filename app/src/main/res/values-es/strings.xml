@@ -289,4 +289,44 @@
     <string name="err_guide_rtsp">Habilitá RTSP o verificá la ruta del stream en la configuración de tu cámara.</string>
     <string name="err_guide_onvif">Activá ONVIF y creá un usuario local ONVIF en la configuración de tu cámara.</string>
     <string name="err_guide_generic">Verificá tu conexión Wi-Fi local o consultá el informe diagnóstico sanitizado.</string>
+
+    <!-- Mission 03: Centro de Monitoreo Multicámara y Smart Resource Manager -->
+    <string name="nav_monitoring">Monitoreo</string>
+    <string name="monitoring_title">Centro de Monitoreo</string>
+    <string name="monitoring_empty_title">Sin cámaras para monitorear</string>
+    <string name="monitoring_empty_body">Agregá una o más cámaras primero para verlas en simultáneo con gestión inteligente de recursos.</string>
+    <string name="monitoring_layout_label">Distribución</string>
+    <string name="monitoring_group_all">Todas</string>
+    <string name="monitoring_group_new">+ Nuevo grupo</string>
+    <string name="monitoring_group_create_title">Crear grupo de monitoreo</string>
+    <string name="monitoring_group_name_hint">Nombre del grupo (ej. Casa, Comercio, Exterior)</string>
+    <string name="monitoring_group_delete_title">¿Eliminar grupo?</string>
+    <string name="monitoring_group_delete_msg">¿Querés borrar el grupo \"%1$s\"? Tus cámaras guardadas NO se eliminan.</string>
+    <string name="monitoring_group_saved">Grupo de monitoreo guardado</string>
+    <string name="monitoring_resource_pill">%1$s • %2$d/%3$d activas</string>
+    <string name="monitoring_resource_panel_title">Administrador de Recursos</string>
+    <string name="monitoring_resource_limited">Limitada por recursos</string>
+    <string name="monitoring_tile_preview">Vista previa</string>
+    <string name="monitoring_tile_focus">Ver en pantalla completa</string>
+    <string name="monitoring_tile_audio_select">Escuchar esta cámara</string>
+    <string name="monitoring_tile_audio_muted">Todas silenciadas</string>
+    <string name="monitoring_tile_audio_active">Audio: %1$s</string>
+    <string name="monitoring_thermal_banner">Protección térmica / recursos activa: %1$s</string>
+    <string name="monitoring_move_earlier">Mover antes en la grilla</string>
+    <string name="monitoring_move_later">Mover después en la grilla</string>
+    <string name="monitoring_remove_from_group">Quitar del grupo</string>
+    <string name="focus_prev_camera">Cámara anterior del grupo</string>
+    <string name="focus_next_camera">Siguiente cámara del grupo</string>
+
+    <string name="settings_section_performance">Rendimiento y Recursos Inteligentes</string>
+    <string name="settings_operating_profile">Perfil operativo</string>
+    <string name="profile_auto">Automático (Recomendado)</string>
+    <string name="profile_max_savings">Ahorro máximo (1 activa)</string>
+    <string name="profile_balanced">Equilibrado</string>
+    <string name="profile_high_perf">Alto rendimiento</string>
+    <string name="profile_custom">Personalizado (con límites seguros)</string>
+    <string name="settings_custom_max_streams">Máximo de streams activos (personalizado)</string>
+    <string name="settings_device_capabilities">Capacidades del dispositivo</string>
+    <string name="settings_hw_validation_export">Exportar reporte de validación física</string>
+    <string name="settings_hw_validation_export_sub">Modelo, MediaCodec, clasificación, térmica y errores sanitizados (sin contraseñas)</string>
 </resources>

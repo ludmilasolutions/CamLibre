@@ -60,6 +60,8 @@ public class MainActivity extends Activity {
     private Palette palette;
     private CameraStore store;
     private PreviewCacheManager previewCache;
+    private com.camlibre.app.multicam.MonitoringGroupRepository groupRepo;
+    private MonitoringSectionController monitoringController;
     private RecordingsSectionController recordingsController;
     private SettingsSectionController settingsController;
 
@@ -100,8 +102,11 @@ public class MainActivity extends Activity {
 
         store = new CameraStore(this);
         previewCache = new PreviewCacheManager(this);
+        groupRepo = new com.camlibre.app.multicam.MonitoringGroupRepository(this);
+        monitoringController = new MonitoringSectionController(this, palette, prefs, store, previewCache, groupRepo);
         recordingsController = new RecordingsSectionController(this, palette);
         settingsController = new SettingsSectionController(this, palette, prefs, previewCache, recreate -> {
+            if (monitoringController != null) monitoringController.syncPreferencesToResourceManager();
             if (recreate) {
                 recreate();
             } else {
@@ -127,6 +132,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        if (monitoringController != null) monitoringController.pauseMonitoring();
+    }
+
+    @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putInt(STATE_TAB, activeTab);
@@ -140,7 +151,12 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         snapshotExecutor.shutdownNow();
+        if (monitoringController != null) monitoringController.shutdown();
         if (recordingsController != null) recordingsController.shutdown();
+    }
+
+    public void refreshCurrentTabFromChild() {
+        renderActiveTab();
     }
 
     @Override
@@ -164,6 +180,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (activeTab != 0) {
+            if (activeTab == 1 && monitoringController != null) monitoringController.pauseMonitoring();
             activeTab = 0;
             bottomNav.setSelectedTab(0);
             renderActiveTab();
@@ -199,6 +216,9 @@ public class MainActivity extends Activity {
 
         bottomNav = new CamLibreComponents.BottomNavBar(this, palette, tabIdx -> {
             if (activeTab == tabIdx) return;
+            if (activeTab == 1 && monitoringController != null) {
+                monitoringController.pauseMonitoring();
+            }
             activeTab = tabIdx;
             renderActiveTab();
         });
@@ -221,12 +241,19 @@ public class MainActivity extends Activity {
         }
 
         if (activeTab == 0) {
+            if (monitoringController != null) monitoringController.pauseMonitoring();
             renderCamerasTab();
         } else if (activeTab == 1) {
+            toolbarSlot.addView(CamLibreComponents.createToolbar(
+                    this, palette, getString(R.string.monitoring_title), null, false));
+            contentHost.addView(monitoringController.buildView());
+        } else if (activeTab == 2) {
+            if (monitoringController != null) monitoringController.pauseMonitoring();
             toolbarSlot.addView(CamLibreComponents.createToolbar(
                     this, palette, getString(R.string.recordings_title), null, false));
             contentHost.addView(recordingsController.buildView());
         } else {
+            if (monitoringController != null) monitoringController.pauseMonitoring();
             toolbarSlot.addView(CamLibreComponents.createToolbar(
                     this, palette, getString(R.string.settings_title), null, false));
             contentHost.addView(settingsController.buildView());
@@ -522,6 +549,7 @@ public class MainActivity extends Activity {
                                 try {
                                     store.delete(cam.id);
                                     previewCache.deletePreview(cam.id);
+                                    if (groupRepo != null) groupRepo.pruneCameraId(cam.id);
                                     renderActiveTab();
                                 } catch (SecureCredentialCipher.CredentialCryptoException e) {
                                     Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();

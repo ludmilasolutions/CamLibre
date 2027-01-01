@@ -82,6 +82,12 @@ public class AppPreferences {
     private static final String KEY_AUTO_RECONNECT = "safe_auto_reconnect";
     private static final String KEY_PREVIEWS_ENABLED = "previews_enabled";
     private static final String KEY_APP_LOCK = "app_lock_enabled";
+    private static final String KEY_OPERATING_PROFILE = "operating_profile";
+    private static final String KEY_CUSTOM_MAX_STREAMS = "custom_max_streams";
+    private static final String KEY_CUSTOM_PREFER_SUB = "custom_prefer_sub";
+    private static final String KEY_CUSTOM_SNAPSHOT_SEC = "custom_snapshot_sec";
+    private static final String KEY_MONITORING_LAYOUT = "monitoring_layout";
+    private static final String KEY_MONITORING_GROUP_ID = "monitoring_group_id";
 
     private final Backend backend;
 
@@ -125,4 +131,43 @@ public class AppPreferences {
 
     public boolean isAppLockEnabled() { return backend.getBoolean(KEY_APP_LOCK, false); }
     public void setAppLockEnabled(boolean v) { backend.putBoolean(KEY_APP_LOCK, v); }
+
+    public com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile getOperatingProfile() {
+        return com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.fromString(
+                backend.getString(KEY_OPERATING_PROFILE, "AUTO"));
+    }
+
+    public void setOperatingProfile(com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile p) {
+        backend.putString(KEY_OPERATING_PROFILE,
+                (p != null ? p : com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.AUTO).name());
+    }
+
+    public int getCustomMaxStreams() {
+        try {
+            return Math.max(1, Math.min(16, Integer.parseInt(backend.getString(KEY_CUSTOM_MAX_STREAMS, "4"))));
+        } catch (Exception e) { return 4; }
+    }
+
+    public void setCustomMaxStreams(int n) {
+        backend.putString(KEY_CUSTOM_MAX_STREAMS, String.valueOf(Math.max(1, Math.min(16, n))));
+    }
+
+    public boolean isCustomPreferSubStreams() { return backend.getBoolean(KEY_CUSTOM_PREFER_SUB, true); }
+    public void setCustomPreferSubStreams(boolean v) { backend.putBoolean(KEY_CUSTOM_PREFER_SUB, v); }
+
+    public int getCustomSnapshotSeconds() {
+        try {
+            return Math.max(5, Math.min(120, Integer.parseInt(backend.getString(KEY_CUSTOM_SNAPSHOT_SEC, "15"))));
+        } catch (Exception e) { return 15; }
+    }
+
+    public void setCustomSnapshotSeconds(int sec) {
+        backend.putString(KEY_CUSTOM_SNAPSHOT_SEC, String.valueOf(Math.max(5, Math.min(120, sec))));
+    }
+
+    public String getLastMonitoringLayout() { return backend.getString(KEY_MONITORING_LAYOUT, "GRID_4"); }
+    public void setLastMonitoringLayout(String id) { backend.putString(KEY_MONITORING_LAYOUT, id != null ? id : "GRID_4"); }
+
+    public String getLastMonitoringGroupId() { return backend.getString(KEY_MONITORING_GROUP_ID, ""); }
+    public void setLastMonitoringGroupId(String id) { backend.putString(KEY_MONITORING_GROUP_ID, id != null ? id : ""); }
 }

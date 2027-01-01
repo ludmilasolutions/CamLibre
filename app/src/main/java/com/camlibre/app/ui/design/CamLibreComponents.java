@@ -560,18 +560,19 @@ public final class CamLibreComponents {
     }
 
     // =========================================================================
-    // 6. 3-Tab Bottom Navigation (Cameras | Recordings | Settings — Fase D)
+    // 6. 4-Tab Bottom Navigation (Cameras | Monitoring | Recordings | Settings)
     // =========================================================================
     public interface OnTabSelectedListener {
         void onTabSelected(int tabIndex);
     }
 
     public static final class BottomNavBar {
+        private static final int TAB_COUNT = 4;
         public final LinearLayout root;
-        private final LinearLayout[] items = new LinearLayout[3];
-        private final ImageView[] icons = new ImageView[3];
-        private final TextView[] labels = new TextView[3];
-        private final View[] pills = new View[3];
+        private final LinearLayout[] items = new LinearLayout[TAB_COUNT];
+        private final ImageView[] icons = new ImageView[TAB_COUNT];
+        private final TextView[] labels = new TextView[TAB_COUNT];
+        private final View[] pills = new View[TAB_COUNT];
         private final Palette palette;
 
         public BottomNavBar(Context ctx, Palette p, OnTabSelectedListener listener) {
@@ -592,10 +593,20 @@ public final class CamLibreComponents {
             row.setGravity(Gravity.CENTER_VERTICAL);
             root.addView(row);
 
-            int[] iconRes = { R.drawable.ic_cl_camera, R.drawable.ic_cl_recordings, R.drawable.ic_cl_settings };
-            int[] labelRes = { R.string.nav_cameras, R.string.nav_recordings, R.string.nav_settings };
+            int[] iconRes = {
+                    R.drawable.ic_cl_camera,
+                    R.drawable.ic_cl_monitor,
+                    R.drawable.ic_cl_recordings,
+                    R.drawable.ic_cl_settings
+            };
+            int[] labelRes = {
+                    R.string.nav_cameras,
+                    R.string.nav_monitoring,
+                    R.string.nav_recordings,
+                    R.string.nav_settings
+            };
 
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < TAB_COUNT; i++) {
                 final int idx = i;
                 LinearLayout tab = new LinearLayout(ctx);
                 tab.setOrientation(LinearLayout.VERTICAL);
@@ -609,7 +620,7 @@ public final class CamLibreComponents {
 
                 FrameLayout iconWrap = new FrameLayout(ctx);
                 iconWrap.setLayoutParams(new LinearLayout.LayoutParams(
-                        ThemeManager.dp(ctx, 52), ThemeManager.dp(ctx, 28)));
+                        ThemeManager.dp(ctx, 48), ThemeManager.dp(ctx, 28)));
 
                 View pill = new View(ctx);
                 pill.setLayoutParams(new FrameLayout.LayoutParams(
@@ -620,13 +631,15 @@ public final class CamLibreComponents {
 
                 ImageView iv = new ImageView(ctx);
                 iv.setImageResource(iconRes[i]);
-                int isz = ThemeManager.dp(ctx, 22);
+                int isz = ThemeManager.dp(ctx, 21);
                 iv.setLayoutParams(new FrameLayout.LayoutParams(isz, isz, Gravity.CENTER));
                 iconWrap.addView(iv);
 
                 TextView tv = new TextView(ctx);
                 tv.setText(ctx.getString(labelRes[i]));
-                tv.setTextSize(11.5f);
+                tv.setTextSize(11f);
+                tv.setMaxLines(1);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
                 LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
                 tlp.topMargin = ThemeManager.dp(ctx, 3);
@@ -649,7 +662,7 @@ public final class CamLibreComponents {
         }
 
         public void setSelectedTab(int index) {
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < TAB_COUNT; i++) {
                 boolean active = (i == index);
                 pills[i].setVisibility(active ? View.VISIBLE : View.INVISIBLE);
                 int color = active ? palette.primary : palette.textSecondary;
