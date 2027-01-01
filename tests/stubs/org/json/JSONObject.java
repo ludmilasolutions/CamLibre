@@ -63,9 +63,20 @@ public class JSONObject {
         return fallback;
     }
 
+    public String getString(String name) throws JSONException {
+        Object v = map.get(name);
+        if (v == null) throw new JSONException("No value for " + name);
+        return String.valueOf(v);
+    }
+
     public JSONObject optJSONObject(String name) {
         Object v = map.get(name);
         return (v instanceof JSONObject) ? (JSONObject) v : null;
+    }
+
+    public JSONArray optJSONArray(String name) {
+        Object v = map.get(name);
+        return (v instanceof JSONArray) ? (JSONArray) v : null;
     }
 
     @Override
