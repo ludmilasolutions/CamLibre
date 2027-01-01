@@ -218,14 +218,17 @@ public class SettingsSectionController {
                 activity.getString(R.string.settings_hw_validation_export),
                 activity.getString(R.string.settings_hw_validation_export_sub),
                 null, v -> {
-                    String report = "=== CAMLIBRE HARDWARE VALIDATION REPORT (SANITIZADO) ===\n"
-                            + "Versión CamLibre: " + SessionDiagnostics.APP_VERSION + " (build 5)\n"
+                    com.camlibre.app.nvr.LocalNvrEngine nvr = com.camlibre.app.nvr.LocalNvrEngine.getInstance(activity);
+                    String nvrBlock = nvr != null ? ("\n" + nvr.buildSanitizedNvrDiagnosticSummary()) : "";
+                    String report = "=== CAMLIBRE HARDWARE VALIDATION REPORT 3.0 (SANITIZADO) ===\n"
+                            + "Versión CamLibre: " + SessionDiagnostics.APP_VERSION + " (build 6)\n"
                             + devSnap.toSanitizedSummary(devTier) + "\n"
                             + "Perfil operativo: " + prefs.getOperatingProfile().name() + "\n"
                             + "Sesiones activas: " + CameraEngine.getInstance().getConnectionManager().getActiveSessionCount() + "\n"
                             + "App Lock: " + prefs.isAppLockEnabled() + " | Vistas previas: " + prefs.isPreviewsEnabled() + "\n"
                             + "Tema: " + prefs.getThemeMode() + " | Animaciones reducidas: " + prefs.isReducedMotion() + "\n"
-                            + "Nota: Informe 100% local, sin contraseñas, tokens ni imágenes privadas.";
+                            + nvrBlock + "\n"
+                            + "Nota: Informe 100% local, sin contraseñas, tokens, imágenes privadas ni grabaciones.";
                     CamLibreComponents.showDiagnosticPanel(activity, report);
                 }));
         root.addView(CamLibreComponents.createSettingsRow(
@@ -269,7 +272,7 @@ public class SettingsSectionController {
                 activity.getString(R.string.settings_about_details), null, null,
                 v -> new AlertDialog.Builder(activity)
                         .setTitle(activity.getString(R.string.app_name))
-                        .setMessage(activity.getString(R.string.about_body, SessionDiagnostics.APP_VERSION, 5))
+                        .setMessage(activity.getString(R.string.about_body, SessionDiagnostics.APP_VERSION, 6))
                         .setPositiveButton(activity.getString(R.string.action_close), null)
                         .show()));
 

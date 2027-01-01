@@ -2,6 +2,24 @@
 
 All notable changes to CamLibre are documented in this file.
 
+## [1.4.0] - 2027-01-01 (Release Candidate — Mission 04)
+
+### CamLibre Local NVR Engine 1.0 & Direct Stream Recording
+- Implemented modular local NVR engine (`com.camlibre.app.nvr.*`): `LocalNvrEngine`, `RecordingState` (11 atomic idempotent states), `RecordingPolicyEngine` (modes `DISABLED`/`MANUAL`/`CONTINUOUS`/`SCHEDULED`, conflict resolution preventing duplicate streams, battery/charging/thermal guards, continuous & audio OFF by default), `SegmentWriter` (direct H.264/H.265 MP4 remux without video re-encoding or decoder consumption, keyframe-aligned 1/5/10/15/30/60 min segmentation defaulting to 5 min, monotonic PTS guard, automatic resolution/codec-change rotation, honest AAC vs G.711/ADPCM & MJPEG classification), `SegmentFinalizer` (atomic 11-step ISO-BMFF validation & publication preserving temp files on any failure), `RecordingRecoveryManager` (copy-first recovery + explicit-authorization-only cleanup), and `RecordingScheduler` (recurring weekly windows, overnight midnight wrap-around, timezone awareness, overlap detection, Android restriction reporting).
+- Implemented local 12-table SQLite WAL index (`RecordingDatabase` + `RecordingIndexRepository`) with parameterized queries (zero SQL injection), pagination, disk reconciliation, and zero stored passwords.
+- Added Android 8–15 compliant `ForegroundRecordingService` (`foregroundServiceType="dataSync"`, persistent notification with active camera count + Stop action, `START_NOT_STICKY`).
+
+### Timeline, Playback, Storage, Retention, Export & Smart Resource Manager 2.0
+- Added `RecordingTimelineEngine` (day/hour/minute zoom, explicit `INTERRUPTION_GAP` tracking, timestamp seek, 4-camera alignment), `PlaybackEngine` (API-gated `0.5x–4x` speeds, cross-segment discontinuity/corrupt handling, multi-camera sequential fallback), and native `PlaybackActivity`.
+- Redesigned Recording Center (`RecordingsSectionController`) into 6 Design-System sub-tabs (`Summary | Timeline | Files | Schedules | Protected | Storage`) with 100% EN + ES-AR localization parity.
+- Added `StorageBudgetManager` (real-disk clamping, canonical path traversal & URI guards, zero `MANAGE_EXTERNAL_STORAGE`), `StorageForecastEngine` (conservative real-bitrate autonomy), `RetentionPolicyManager` (explicit opt-in; never deletes protected/active/exporting/external files), `ProtectedRecordingManager` (reinforced delete confirmation + local bookmarks), `RecordingExportManager` (lossless full-segment & keyframe-aligned interval export with cancellation), and zero-dependency read-only `CamLibreFileProvider`.
+- Upgraded `ResourceBudgetManager` to **Smart Resource Manager 2.0** (8-tier `TaskPriority` with `SAFE_FINALIZATION` #1 + NVR disk/export/playback budgets) and added **Mission 05 AI Contracts** (`com.camlibre.app.nvr.ai.Mission05Contracts`, zero models, zero fake detectors, zero biometric identification).
+
+### QA, Benchmarks, CI & Hardware Validation Kit 3.0
+- Expanded automated QA from 66 to **86 suites** (`22 M00 + 16 M01 + 12 M02 + 16 M03 + 20 M04`) including Recording Device Lab, finalizer fault-injection across every stage, NVR benchmarks, and zero thread leaks.
+- Upgraded `scripts/android-runtime-validate.sh` and `docs/HARDWARE-VALIDATION.md` to Kit 3.0 + sanitized NVR diagnostics in Settings.
+- Updated GitHub Actions CI for `v1.4.0` (`347,376 bytes`, `~339 KiB`, `0` external dependencies, original signing certificate preserved).
+
 ## [1.3.0] - 2027-01-01 (Release Candidate — Mission 03)
 
 ### Multi-Camera Command Center & Engine

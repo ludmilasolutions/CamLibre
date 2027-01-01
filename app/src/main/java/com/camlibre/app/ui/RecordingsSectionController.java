@@ -13,12 +13,29 @@ import android.os.Build;
 import android.util.Size;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.Button;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.camlibre.app.R;
+import com.camlibre.app.model.CameraProfile;
+import com.camlibre.app.nvr.ForegroundRecordingService;
+import com.camlibre.app.nvr.LocalNvrEngine;
+import com.camlibre.app.nvr.RecordingIndexRepository.BookmarkRecord;
+import com.camlibre.app.nvr.RecordingIndexRepository.ScheduleRecord;
+import com.camlibre.app.nvr.RecordingIndexRepository.SegmentRecord;
+import com.camlibre.app.nvr.RecordingRecoveryManager;
+import com.camlibre.app.nvr.RecordingScheduler;
+import com.camlibre.app.nvr.RecordingState;
+import com.camlibre.app.nvr.RecordingTimelineEngine;
+import com.camlibre.app.nvr.RetentionPolicyManager;
+import com.camlibre.app.nvr.StorageBudgetManager;
+import com.camlibre.app.nvr.StorageForecastEngine;
+import com.camlibre.app.storage.AppPreferences;
+import com.camlibre.app.storage.CameraStore;
 import com.camlibre.app.storage.RecordingsRepository;
 import com.camlibre.app.storage.RecordingsRepository.MediaFilter;
 import com.camlibre.app.storage.RecordingsRepository.MediaItem;
@@ -31,216 +48,575 @@ import java.text.DateFormat;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Recordings & Captures section controller (Fase I).
- * Displays ONLY real CamLibre-created local MP4 videos and JPEG photos via MediaStore/app scope,
- * with async real thumbnails, filters, sorting, share, details, and safe scoped deletion.
+ * Recording Center UX/UI Controller (Fase V — Mission 04).
+ *
+ * Organized into 6 local-first tabs conserving CamLibre Design System 1.0:
+ * Summary | Timeline | Files | Schedules | Protected | Storage.
+ * Shows strictly real indexed segments, MediaStore files, storage measurements, and honest autonomy estimates.
  */
-public class RecordingsSectionController {
+public final class RecordingsSectionController {
+
+    private static final int SUBTAB_SUMMARY = 0;
+    private static final int SUBTAB_TIMELINE = 1;
+    private static final int SUBTAB_FILES = 2;
+    private static final int SUBTAB_SCHEDULES = 3;
+    private static final int SUBTAB_PROTECTED = 4;
+    private static final int SUBTAB_STORAGE = 5;
 
     private final Activity activity;
     private final Palette palette;
+    private final AppPreferences prefs;
+    private final LocalNvrEngine nvrEngine;
+    private final CameraStore cameraStore;
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "CamLibre-MediaIO");
         t.setDaemon(true);
         return t;
     });
 
+    private int activeSubTab = SUBTAB_SUMMARY;
     private MediaFilter currentFilter = MediaFilter.ALL;
     private MediaSort currentSort = MediaSort.NEWEST_FIRST;
     private List<MediaItem> cachedItems = Collections.emptyList();
+    private long timelineDayMs = System.currentTimeMillis();
+    private RecordingTimelineEngine.ZoomLevel timelineZoom = RecordingTimelineEngine.ZoomLevel.DAY;
+    private String timelineCameraId = "";
 
-    private LinearLayout listContainer;
-    private LinearLayout filterRow;
-    private TextView txtSummary;
+    private LinearLayout subTabBar;
+    private LinearLayout bodyHost;
 
     public RecordingsSectionController(Activity activity, Palette palette) {
         this.activity = activity;
         this.palette = palette;
+        this.prefs = new AppPreferences(activity);
+        this.nvrEngine = LocalNvrEngine.getInstance(activity);
+        this.cameraStore = new CameraStore(activity);
     }
 
     public View buildView() {
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
 
-        txtSummary = new TextView(activity);
-        txtSummary.setTextColor(palette.textSecondary);
-        txtSummary.setTextSize(12.5f);
+        HorizontalScrollView subScroll = new HorizontalScrollView(activity);
+        subScroll.setHorizontalScrollBarEnabled(false);
+        subTabBar = new LinearLayout(activity);
+        subTabBar.setOrientation(LinearLayout.HORIZONTAL);
+        subScroll.addView(subTabBar);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        slp.bottomMargin = ThemeManager.dp(activity, 10);
-        txtSummary.setLayoutParams(slp);
-        root.addView(txtSummary);
+        slp.bottomMargin = ThemeManager.dp(activity, 12);
+        subScroll.setLayoutParams(slp);
+        root.addView(subScroll);
 
-        filterRow = new LinearLayout(activity);
-        filterRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        flp.bottomMargin = ThemeManager.dp(activity, 12);
-        filterRow.setLayoutParams(flp);
-        root.addView(filterRow);
+        bodyHost = new LinearLayout(activity);
+        bodyHost.setOrientation(LinearLayout.VERTICAL);
+        root.addView(bodyHost);
 
-        listContainer = new LinearLayout(activity);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
-        root.addView(listContainer);
-
-        rebuildFilterChips();
-        reload();
+        rebuildSubTabBar();
+        renderActiveSubTab();
         return root;
     }
 
-    public void reload() {
-        if (listContainer == null) return;
+    private void rebuildSubTabBar() {
+        subTabBar.removeAllViews();
+        int[] labels = {
+                R.string.nvr_tab_summary, R.string.nvr_tab_timeline, R.string.nvr_tab_files,
+                R.string.nvr_tab_schedules, R.string.nvr_tab_protected, R.string.nvr_tab_storage
+        };
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            subTabBar.addView(CamLibreComponents.createFilterChip(
+                    activity, palette, activity.getString(labels[i]), activeSubTab == idx, v -> {
+                        activeSubTab = idx;
+                        rebuildSubTabBar();
+                        renderActiveSubTab();
+                    }));
+        }
+    }
+
+    private void renderActiveSubTab() {
+        bodyHost.removeAllViews();
+        switch (activeSubTab) {
+            case SUBTAB_TIMELINE: renderTimelineTab(); break;
+            case SUBTAB_FILES: renderFilesTab(); break;
+            case SUBTAB_SCHEDULES: renderSchedulesTab(); break;
+            case SUBTAB_PROTECTED: renderProtectedTab(); break;
+            case SUBTAB_STORAGE: renderStorageTab(); break;
+            case SUBTAB_SUMMARY:
+            default: renderSummaryTab(); break;
+        }
+    }
+
+    // 1. SUMMARY TAB
+    private void renderSummaryTab() {
+        List<SegmentRecord> segs = nvrEngine.getIndexRepository().querySegments(null, 0, 0, false, 500, 0);
+        int protectedCount = 0;
+        for (SegmentRecord s : segs) if (s.protectedFlag) protectedCount++;
+        int schedCount = nvrEngine.getIndexRepository().loadAllSchedules().size();
+        long budgetBytes = prefs.getNvrStorageBudgetGb() * StorageBudgetManager.GB;
+        StorageBudgetManager.StorageSnapshot snap = StorageBudgetManager.captureSnapshot(
+                activity, nvrEngine.getIndexRepository(), budgetBytes, StorageBudgetManager.MIN_RESERVED_FREE_BYTES);
+
+        bodyHost.addView(makeInfoCard(
+                activity.getString(R.string.nvr_tab_summary),
+                activity.getString(R.string.nvr_summary_active, nvrEngine.getActiveRecordingCount()) + "\n"
+                        + activity.getString(R.string.nvr_summary_indexed, segs.size(), protectedCount) + "\n"
+                        + activity.getString(R.string.nvr_summary_schedules, schedCount) + "\n"
+                        + "CamLibre: " + RecordingsRepository.formatBytes(snap.getTotalCamLibreBytes())
+                        + " • Libre: " + RecordingsRepository.formatBytes(snap.deviceFreeBytes)
+                        + (snap.alertMessage.isEmpty() ? "" : ("\n⚠ " + snap.alertMessage))));
+
+        if (nvrEngine.getActiveRecordingCount() > 0) {
+            Button btnStopAll = CamLibreComponents.createSecondaryButton(
+                    activity, palette, activity.getString(R.string.nvr_summary_stop_all), v -> {
+                        nvrEngine.stopAllSessions(RecordingState.TerminationReason.USER_STOPPED, System.currentTimeMillis());
+                        ForegroundRecordingService.stopServiceCleanly(activity);
+                        renderActiveSubTab();
+                    });
+            bodyHost.addView(btnStopAll);
+        }
+
+        Button btnRecover = CamLibreComponents.createPrimaryButton(
+                activity, palette, activity.getString(R.string.nvr_summary_recovery_btn), v ->
+                        ioExecutor.execute(() -> {
+                            RecordingRecoveryManager.RecoveryReport rep = nvrEngine.runStartupRecovery();
+                            activity.runOnUiThread(() -> {
+                                Toast.makeText(activity, activity.getString(R.string.nvr_summary_recovery_result,
+                                        rep.recoveredCount, rep.unrecoverableCount,
+                                        rep.indexReconciliation.missingFilesMarkedUnavailable), Toast.LENGTH_LONG).show();
+                                renderActiveSubTab();
+                            });
+                        }));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = ThemeManager.dp(activity, 10);
+        btnRecover.setLayoutParams(blp);
+        bodyHost.addView(btnRecover);
+    }
+
+    // 2. TIMELINE TAB
+    private void renderTimelineTab() {
+        LinearLayout navRow = new LinearLayout(activity);
+        navRow.setOrientation(LinearLayout.HORIZONTAL);
+        navRow.setGravity(Gravity.CENTER_VERTICAL);
+        navRow.addView(CamLibreComponents.createFilterChip(activity, palette, "◀ " + activity.getString(R.string.nvr_timeline_prev_day), false, v -> {
+            timelineDayMs -= 24L * 3600_000L;
+            renderActiveSubTab();
+        }));
+        navRow.addView(CamLibreComponents.createFilterChip(activity, palette,
+                DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(timelineDayMs)), true, null));
+        navRow.addView(CamLibreComponents.createFilterChip(activity, palette, activity.getString(R.string.nvr_timeline_next_day) + " ▶", false, v -> {
+            timelineDayMs += 24L * 3600_000L;
+            renderActiveSubTab();
+        }));
+        bodyHost.addView(navRow);
+
+        LinearLayout zoomRow = new LinearLayout(activity);
+        zoomRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        zlp.topMargin = ThemeManager.dp(activity, 8);
+        zlp.bottomMargin = ThemeManager.dp(activity, 10);
+        zoomRow.setLayoutParams(zlp);
+        for (RecordingTimelineEngine.ZoomLevel z : RecordingTimelineEngine.ZoomLevel.values()) {
+            zoomRow.addView(CamLibreComponents.createFilterChip(activity, palette, z.labelEs, timelineZoom == z, v -> {
+                timelineZoom = z;
+                renderActiveSubTab();
+            }));
+        }
+        bodyHost.addView(zoomRow);
+
+        RecordingTimelineEngine.DayTimeline tl = RecordingTimelineEngine.buildDayTimeline(
+                nvrEngine.getIndexRepository(), timelineCameraId, timelineDayMs, TimeZone.getDefault());
+        if (tl.blocks.isEmpty()) {
+            bodyHost.addView(CamLibreComponents.createEmptyState(
+                    activity, palette, R.drawable.ic_cl_recordings,
+                    activity.getString(R.string.nvr_tab_timeline),
+                    activity.getString(R.string.nvr_timeline_empty),
+                    null, null));
+            return;
+        }
+        DateFormat tf = DateFormat.getTimeInstance(DateFormat.SHORT);
+        for (RecordingTimelineEngine.TimelineBlock b : tl.blocks) {
+            String range = tf.format(new Date(b.startMs)) + " – " + tf.format(new Date(b.endMs));
+            String title = b.type == RecordingTimelineEngine.BlockType.INTERRUPTION_GAP
+                    ? activity.getString(R.string.nvr_timeline_gap)
+                    : (b.segment != null ? b.segment.cameraName + " • " + b.label : b.label);
+            View row = CamLibreComponents.createSettingsRow(activity, palette, title, range,
+                    b.segment != null ? RecordingsRepository.formatDuration(b.segment.durationMs) : "—",
+                    b.segment != null ? v -> openSegmentInPlayback(b.segment) : null);
+            bodyHost.addView(row);
+        }
+    }
+
+    // 3. FILES TAB (Preserves Mission 02 MediaStore + NVR Segments)
+    private void renderFilesTab() {
+        LinearLayout filterRow = new LinearLayout(activity);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterRow.addView(CamLibreComponents.createFilterChip(activity, palette,
+                activity.getString(R.string.filter_all_media), currentFilter == MediaFilter.ALL,
+                v -> { currentFilter = MediaFilter.ALL; renderActiveSubTab(); }));
+        filterRow.addView(CamLibreComponents.createFilterChip(activity, palette,
+                activity.getString(R.string.filter_videos), currentFilter == MediaFilter.VIDEOS,
+                v -> { currentFilter = MediaFilter.VIDEOS; renderActiveSubTab(); }));
+        filterRow.addView(CamLibreComponents.createFilterChip(activity, palette,
+                activity.getString(R.string.filter_photos), currentFilter == MediaFilter.PHOTOS,
+                v -> { currentFilter = MediaFilter.PHOTOS; renderActiveSubTab(); }));
+        filterRow.addView(CamLibreComponents.createFilterChip(activity, palette,
+                currentSort == MediaSort.NEWEST_FIRST
+                        ? activity.getString(R.string.sort_newest)
+                        : activity.getString(R.string.sort_oldest),
+                false,
+                v -> {
+                    currentSort = (currentSort == MediaSort.NEWEST_FIRST) ? MediaSort.OLDEST_FIRST : MediaSort.NEWEST_FIRST;
+                    renderActiveSubTab();
+                }));
+        bodyHost.addView(filterRow);
+
+        LinearLayout listHolder = new LinearLayout(activity);
+        listHolder.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        llp.topMargin = ThemeManager.dp(activity, 10);
+        listHolder.setLayoutParams(llp);
+        bodyHost.addView(listHolder);
+
         ioExecutor.execute(() -> {
             List<MediaItem> loaded = RecordingsRepository.loadAllLocalMedia(activity);
+            List<SegmentRecord> nvrSegs = nvrEngine.getIndexRepository().querySegments(null, 0, 0, false, 200, 0);
             activity.runOnUiThread(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
                 cachedItems = loaded;
-                renderItems();
+                listHolder.removeAllViews();
+                if (currentFilter != MediaFilter.PHOTOS) {
+                    for (SegmentRecord seg : nvrSegs) {
+                        listHolder.addView(CamLibreComponents.createSettingsRow(
+                                activity, palette,
+                                (seg.protectedFlag ? "🔒 " : "") + seg.cameraName + " (" + seg.mode.labelEs + ")",
+                                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(seg.startMs))
+                                        + " • " + RecordingsRepository.formatBytes(seg.sizeBytes)
+                                        + " • " + seg.integrityStatus,
+                                RecordingsRepository.formatDuration(seg.durationMs),
+                                v -> openSegmentInPlayback(seg)));
+                    }
+                }
+                List<MediaItem> filtered = RecordingsRepository.filterAndSort(cachedItems, currentFilter, currentSort);
+                if (filtered.isEmpty() && nvrSegs.isEmpty()) {
+                    listHolder.addView(CamLibreComponents.createEmptyState(
+                            activity, palette, R.drawable.ic_cl_recordings,
+                            activity.getString(R.string.empty_recordings_title),
+                            activity.getString(R.string.empty_recordings_body),
+                            null, null));
+                    return;
+                }
+                for (MediaItem item : filtered) {
+                    listHolder.addView(buildMediaCard(item));
+                }
             });
         });
     }
 
-    public void shutdown() {
-        ioExecutor.shutdownNow();
-    }
+    // 4. SCHEDULES TAB
+    private void renderSchedulesTab() {
+        TextView note = new TextView(activity);
+        note.setText(activity.getString(R.string.nvr_schedule_android_note));
+        note.setTextColor(palette.textSecondary);
+        note.setTextSize(12f);
+        bodyHost.addView(note);
 
-    private void rebuildFilterChips() {
-        if (filterRow == null) return;
-        filterRow.removeAllViews();
-        filterRow.addView(CamLibreComponents.createFilterChip(
-                activity, palette, activity.getString(R.string.filter_all_media),
-                currentFilter == MediaFilter.ALL, v -> {
-                    currentFilter = MediaFilter.ALL;
-                    rebuildFilterChips();
-                    renderItems();
-                }));
-        filterRow.addView(CamLibreComponents.createFilterChip(
-                activity, palette, activity.getString(R.string.filter_videos),
-                currentFilter == MediaFilter.VIDEOS, v -> {
-                    currentFilter = MediaFilter.VIDEOS;
-                    rebuildFilterChips();
-                    renderItems();
-                }));
-        filterRow.addView(CamLibreComponents.createFilterChip(
-                activity, palette, activity.getString(R.string.filter_photos),
-                currentFilter == MediaFilter.PHOTOS, v -> {
-                    currentFilter = MediaFilter.PHOTOS;
-                    rebuildFilterChips();
-                    renderItems();
-                }));
-        filterRow.addView(CamLibreComponents.createFilterChip(
-                activity, palette,
-                currentSort == MediaSort.NEWEST_FIRST
-                        ? activity.getString(R.string.sort_newest)
-                        : activity.getString(R.string.sort_oldest),
-                false, v -> {
-                    currentSort = (currentSort == MediaSort.NEWEST_FIRST)
-                            ? MediaSort.OLDEST_FIRST
-                            : MediaSort.NEWEST_FIRST;
-                    rebuildFilterChips();
-                    renderItems();
-                }));
-    }
+        Button btnAdd = CamLibreComponents.createPrimaryButton(
+                activity, palette, activity.getString(R.string.nvr_schedule_add), v -> showAddScheduleDialog());
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = ThemeManager.dp(activity, 8);
+        blp.bottomMargin = ThemeManager.dp(activity, 10);
+        btnAdd.setLayoutParams(blp);
+        bodyHost.addView(btnAdd);
 
-    private void renderItems() {
-        listContainer.removeAllViews();
-        List<MediaItem> filtered = RecordingsRepository.filterAndSort(cachedItems, currentFilter, currentSort);
-        long totalBytes = RecordingsRepository.computeTotalMediaBytes(filtered);
-        String countText = activity.getResources().getQuantityString(
-                R.plurals.recordings_count_summary, filtered.size(), filtered.size());
-        txtSummary.setText(countText + " • " + RecordingsRepository.formatBytes(totalBytes));
-
-        if (filtered.isEmpty()) {
-            listContainer.addView(CamLibreComponents.createEmptyState(
+        List<ScheduleRecord> schedules = nvrEngine.getIndexRepository().loadAllSchedules();
+        if (schedules.isEmpty()) {
+            bodyHost.addView(CamLibreComponents.createEmptyState(
                     activity, palette, R.drawable.ic_cl_recordings,
-                    activity.getString(R.string.empty_recordings_title),
-                    activity.getString(R.string.empty_recordings_body),
+                    activity.getString(R.string.nvr_tab_schedules),
+                    activity.getString(R.string.nvr_schedule_empty),
                     null, null));
             return;
         }
-
-        DateFormat df = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT);
-        for (MediaItem item : filtered) {
-            listContainer.addView(createMediaCard(item, df));
+        for (ScheduleRecord s : schedules) {
+            String window = RecordingScheduler.formatDaysMask(s.daysMask) + " • "
+                    + RecordingScheduler.formatMinuteOfDay(s.startMinuteOfDay) + "–"
+                    + RecordingScheduler.formatMinuteOfDay(s.endMinuteOfDay);
+            bodyHost.addView(CamLibreComponents.createSettingsRow(
+                    activity, palette,
+                    "Cámara: " + s.cameraId + (s.enabled ? "" : " (Pausada)"),
+                    window + (s.chargingOnly ? " • Solo cargando" : ""),
+                    s.enabled ? "ON" : "OFF",
+                    v -> {
+                        s.enabled = !s.enabled;
+                        nvrEngine.getIndexRepository().upsertSchedule(s);
+                        renderActiveSubTab();
+                    }));
         }
     }
 
-    private View createMediaCard(MediaItem item, DateFormat df) {
+    // 5. PROTECTED & BOOKMARKS TAB
+    private void renderProtectedTab() {
+        List<SegmentRecord> prot = nvrEngine.getProtectedManager().listProtectedSegments();
+        List<BookmarkRecord> bms = nvrEngine.getProtectedManager().searchBookmarks("");
+        long protBytes = nvrEngine.getProtectedManager().computeProtectedTotalBytes();
+
+        bodyHost.addView(makeInfoCard(
+                activity.getString(R.string.nvr_tab_protected),
+                "Segmentos protegidos: " + prot.size() + " (" + RecordingsRepository.formatBytes(protBytes) + ")\n"
+                        + "Marcadores locales: " + bms.size()));
+
+        if (prot.isEmpty() && bms.isEmpty()) {
+            bodyHost.addView(CamLibreComponents.createEmptyState(
+                    activity, palette, R.drawable.ic_cl_lock,
+                    activity.getString(R.string.nvr_tab_protected),
+                    activity.getString(R.string.nvr_protected_empty),
+                    null, null));
+            return;
+        }
+        for (SegmentRecord seg : prot) {
+            bodyHost.addView(CamLibreComponents.createSettingsRow(
+                    activity, palette, "🔒 " + seg.cameraName,
+                    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(seg.startMs))
+                            + " • " + RecordingsRepository.formatBytes(seg.sizeBytes),
+                    RecordingsRepository.formatDuration(seg.durationMs),
+                    v -> openSegmentInPlayback(seg)));
+        }
+        for (BookmarkRecord bm : bms) {
+            bodyHost.addView(CamLibreComponents.createSettingsRow(
+                    activity, palette, "★ " + bm.title,
+                    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(bm.timestampMs))
+                            + (bm.note.isEmpty() ? "" : (" — " + bm.note)),
+                    null, null));
+        }
+    }
+
+    // 6. STORAGE & RETENTION TAB
+    private void renderStorageTab() {
+        long budgetBytes = prefs.getNvrStorageBudgetGb() * StorageBudgetManager.GB;
+        StorageBudgetManager.StorageSnapshot snap = StorageBudgetManager.captureSnapshot(
+                activity, nvrEngine.getIndexRepository(), budgetBytes, StorageBudgetManager.MIN_RESERVED_FREE_BYTES);
+        List<SegmentRecord> allSegs = nvrEngine.getIndexRepository().querySegments(null, 0, 0, false, 500, 0);
+        long remaining = Math.max(0L, snap.effectiveBudgetBytes - snap.recordingsBytes);
+        StorageForecastEngine.Forecast fc = StorageForecastEngine.computeForecast(allSegs, 1, remaining);
+
+        bodyHost.addView(makeInfoCard(
+                activity.getString(R.string.nvr_tab_storage),
+                "Grabaciones NVR: " + RecordingsRepository.formatBytes(snap.recordingsBytes) + "\n"
+                        + "Protegidas: " + RecordingsRepository.formatBytes(snap.protectedBytes)
+                        + " • Temporales: " + RecordingsRepository.formatBytes(snap.tempBytes) + "\n"
+                        + "Presupuesto efectivo: " + RecordingsRepository.formatBytes(snap.effectiveBudgetBytes)
+                        + " (Libre disp.: " + RecordingsRepository.formatBytes(snap.deviceFreeBytes) + ")\n"
+                        + activity.getString(R.string.nvr_storage_forecast_label) + ": " + fc.summaryEs));
+
+        bodyHost.addView(CamLibreComponents.createSettingsRow(
+                activity, palette, activity.getString(R.string.nvr_storage_budget_label),
+                "1 GB / 5 GB / 10 GB / 25 GB / 50 GB",
+                prefs.getNvrStorageBudgetGb() + " GB",
+                v -> showBudgetPicker()));
+
+        bodyHost.addView(CamLibreComponents.createSettingsRow(
+                activity, palette, activity.getString(R.string.nvr_storage_retention_label),
+                prefs.getNvrRetentionMode().labelEs,
+                prefs.isNvrRetentionAutoDeleteOptIn() ? "ACTIVA" : "OFF",
+                v -> showRetentionPicker()));
+
+        Button btnRunRet = CamLibreComponents.createSecondaryButton(
+                activity, palette, activity.getString(R.string.nvr_storage_run_retention), v -> {
+                    RetentionPolicyManager.RetentionConfig cfg = new RetentionPolicyManager.RetentionConfig(
+                            prefs.getNvrRetentionMode(), prefs.isNvrRetentionAutoDeleteOptIn(),
+                            prefs.getNvrRetentionCustomDays(), snap.effectiveBudgetBytes);
+                    RetentionPolicyManager.RetentionResult res = nvrEngine.runRetentionEnforcement(cfg, System.currentTimeMillis());
+                    Toast.makeText(activity, res.notice, Toast.LENGTH_LONG).show();
+                    renderActiveSubTab();
+                });
+        bodyHost.addView(btnRunRet);
+    }
+
+    private void showBudgetPicker() {
+        int[] gbs = {1, 5, 10, 25, 50};
+        String[] labels = {"1 GB", "5 GB", "10 GB", "25 GB", "50 GB"};
+        new AlertDialog.Builder(activity)
+                .setTitle(activity.getString(R.string.nvr_storage_budget_label))
+                .setItems(labels, (d, which) -> {
+                    prefs.setNvrStorageBudgetGb(gbs[which]);
+                    renderActiveSubTab();
+                })
+                .show();
+    }
+
+    private void showRetentionPicker() {
+        RetentionPolicyManager.RetentionMode[] modes = RetentionPolicyManager.RetentionMode.values();
+        String[] labels = new String[modes.length];
+        for (int i = 0; i < modes.length; i++) labels[i] = modes[i].labelEs;
+        new AlertDialog.Builder(activity)
+                .setTitle(activity.getString(R.string.nvr_storage_retention_label))
+                .setItems(labels, (d, which) -> {
+                    RetentionPolicyManager.RetentionMode chosen = modes[which];
+                    if (chosen == RetentionPolicyManager.RetentionMode.NONE) {
+                        prefs.setNvrRetentionMode(chosen);
+                        prefs.setNvrRetentionAutoDeleteOptIn(false);
+                        renderActiveSubTab();
+                    } else {
+                        CamLibreComponents.showConfirmationDialog(
+                                activity,
+                                activity.getString(R.string.nvr_storage_retention_optin_title),
+                                activity.getString(R.string.nvr_storage_retention_optin_msg),
+                                activity.getString(R.string.action_continue),
+                                () -> {
+                                    prefs.setNvrRetentionMode(chosen);
+                                    prefs.setNvrRetentionAutoDeleteOptIn(true);
+                                    renderActiveSubTab();
+                                });
+                    }
+                })
+                .show();
+    }
+
+    private void showAddScheduleDialog() {
+        List<CameraProfile> cams = cameraStore.loadAll();
+        if (cams.isEmpty()) {
+            Toast.makeText(activity, activity.getString(R.string.empty_cameras_title), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] camNames = new String[cams.size()];
+        for (int i = 0; i < cams.size(); i++) camNames[i] = cams.get(i).name;
+        new AlertDialog.Builder(activity)
+                .setTitle(activity.getString(R.string.nvr_schedule_add))
+                .setItems(camNames, (d, which) -> {
+                    CameraProfile cam = cams.get(which);
+                    ScheduleRecord s = new ScheduleRecord();
+                    s.cameraId = cam.id;
+                    s.daysMask = RecordingScheduler.DAYS_ALL;
+                    s.startMinuteOfDay = 22 * 60; // 22:00 -> 06:00 default night window
+                    s.endMinuteOfDay = 6 * 60;
+                    s.enabled = true;
+                    List<String> conflicts = RecordingScheduler.findConflictingScheduleIds(
+                            s, nvrEngine.getIndexRepository().loadAllSchedules());
+                    nvrEngine.getIndexRepository().upsertSchedule(s);
+                    if (!conflicts.isEmpty()) {
+                        Toast.makeText(activity, activity.getString(R.string.nvr_schedule_conflict), Toast.LENGTH_LONG).show();
+                    }
+                    renderActiveSubTab();
+                })
+                .show();
+    }
+
+    private void openSegmentInPlayback(SegmentRecord seg) {
+        Intent i = new Intent(activity, PlaybackActivity.class);
+        i.putExtra(PlaybackActivity.EXTRA_SEGMENT_ID, seg.segmentId);
+        i.putExtra(PlaybackActivity.EXTRA_CAMERA_ID, seg.cameraId);
+        i.putExtra(PlaybackActivity.EXTRA_FILE_PATH, seg.filePath);
+        i.putExtra(PlaybackActivity.EXTRA_CONTENT_URI, seg.contentUri);
+        i.putExtra(PlaybackActivity.EXTRA_DISPLAY_NAME, seg.cameraName);
+        activity.startActivity(i);
+    }
+
+    private View makeInfoCard(String title, String body) {
         LinearLayout card = new LinearLayout(activity);
-        card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setBackground(ThemeManager.rippleRounded(
-                palette.surface, palette.divider, ThemeManager.dp(activity, 1),
-                ThemeManager.dp(activity, 14), ThemeManager.withAlpha(palette.primary, 40)));
-        int pad = ThemeManager.dp(activity, 12);
-        card.setPadding(pad, pad, ThemeManager.dp(activity, 4), pad);
+        card.setOrientation(LinearLayout.VERTICAL);
+        int pad = ThemeManager.dp(activity, 14);
+        card.setPadding(pad, pad, pad, pad);
+        card.setBackground(ThemeManager.roundedRect(palette.surface, palette.divider,
+                ThemeManager.dp(activity, 1), ThemeManager.dp(activity, 14)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = ThemeManager.dp(activity, 10);
         card.setLayoutParams(lp);
-        card.setOnClickListener(v -> openMediaItem(item));
 
-        // Real thumbnail slot (84x60dp)
+        TextView t = new TextView(activity);
+        t.setText(title);
+        t.setTextColor(palette.textPrimary);
+        t.setTextSize(15f);
+        t.setTypeface(null, Typeface.BOLD);
+        card.addView(t);
+
+        TextView b = new TextView(activity);
+        b.setText(body);
+        b.setTextColor(palette.textSecondary);
+        b.setTextSize(13f);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = ThemeManager.dp(activity, 6);
+        b.setLayoutParams(blp);
+        card.addView(b);
+        return card;
+    }
+
+    private View buildMediaCard(MediaItem item) {
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        int pad = ThemeManager.dp(activity, 12);
+        card.setPadding(pad, pad, pad, pad);
+        card.setBackground(ThemeManager.rippleRounded(
+                palette.surface, palette.divider, ThemeManager.dp(activity, 1), ThemeManager.dp(activity, 14), 0x22438CFF));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = ThemeManager.dp(activity, 10);
+        card.setLayoutParams(clp);
+
         ImageView thumb = new ImageView(activity);
-        thumb.setLayoutParams(new LinearLayout.LayoutParams(
-                ThemeManager.dp(activity, 84), ThemeManager.dp(activity, 60)));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ThemeManager.dp(activity, 76), ThemeManager.dp(activity, 56));
+        tlp.rightMargin = ThemeManager.dp(activity, 12);
+        thumb.setLayoutParams(tlp);
         thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        thumb.setBackground(ThemeManager.roundedRect(palette.elevated, 0, 0, ThemeManager.dp(activity, 8)));
+        thumb.setBackground(ThemeManager.roundedRect(palette.elevated, palette.divider, 1, ThemeManager.dp(activity, 8)));
         thumb.setImageResource(item.isVideo ? R.drawable.ic_cl_recordings : R.drawable.ic_cl_photo);
         thumb.setColorFilter(palette.textSecondary, PorterDuff.Mode.SRC_IN);
-        thumb.setContentDescription(item.displayName);
         loadRealThumbnailAsync(item, thumb);
+        card.addView(thumb);
 
         LinearLayout info = new LinearLayout(activity);
         info.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        ilp.leftMargin = ThemeManager.dp(activity, 12);
-        info.setLayoutParams(ilp);
+        info.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView title = new TextView(activity);
         title.setText(item.cameraSource.isEmpty() ? item.displayName : item.cameraSource);
         title.setTextColor(palette.textPrimary);
         title.setTextSize(14.5f);
         title.setTypeface(null, Typeface.BOLD);
+        title.setMaxLines(1);
         info.addView(title);
 
-        String dateStr = item.dateMillis > 0 ? df.format(new Date(item.dateMillis)) : "";
-        String metaStr = (item.isVideo
-                ? (activity.getString(R.string.media_type_video) + (item.durationMillis > 0 ? " • " + RecordingsRepository.formatDuration(item.durationMillis) : ""))
-                : activity.getString(R.string.media_type_photo))
-                + " • " + RecordingsRepository.formatBytes(item.sizeBytes);
-        TextView sub1 = new TextView(activity);
-        sub1.setText(metaStr);
-        sub1.setTextColor(palette.primary);
-        sub1.setTextSize(12f);
-        info.addView(sub1);
-
-        if (!dateStr.isEmpty()) {
-            TextView sub2 = new TextView(activity);
-            sub2.setText(dateStr);
-            sub2.setTextColor(palette.textSecondary);
-            sub2.setTextSize(11.5f);
-            info.addView(sub2);
+        String dateStr = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                .format(new Date(item.dateMillis));
+        String meta = dateStr + " • " + RecordingsRepository.formatBytes(item.sizeBytes);
+        if (item.isVideo && item.durationMillis > 0) {
+            meta += " • " + RecordingsRepository.formatDuration(item.durationMillis);
         }
-
-        View btnShare = CamLibreComponents.createIconButton(
-                activity, palette, R.drawable.ic_cl_share,
-                activity.getString(R.string.media_action_share) + " " + item.displayName,
-                palette.textSecondary, v -> shareMediaItem(item));
-
-        View btnMore = CamLibreComponents.createIconButton(
-                activity, palette, R.drawable.ic_cl_more,
-                activity.getString(R.string.media_action_details),
-                palette.textSecondary, v -> showMediaMenu(item, df));
-
-        card.addView(thumb);
+        TextView sub = new TextView(activity);
+        sub.setText(meta);
+        sub.setTextColor(palette.textSecondary);
+        sub.setTextSize(12f);
+        info.addView(sub);
         card.addView(info);
-        card.addView(btnShare);
-        card.addView(btnMore);
+
+        card.setOnClickListener(v -> {
+            if (item.isVideo) {
+                Intent i = new Intent(activity, PlaybackActivity.class);
+                i.putExtra(PlaybackActivity.EXTRA_FILE_PATH, item.filePath);
+                i.putExtra(PlaybackActivity.EXTRA_CONTENT_URI, item.contentUri);
+                i.putExtra(PlaybackActivity.EXTRA_DISPLAY_NAME, item.displayName);
+                activity.startActivity(i);
+            } else {
+                openExternalPhoto(item);
+            }
+        });
+        card.addView(CamLibreComponents.createIconButton(
+                activity, palette, R.drawable.ic_cl_more,
+                activity.getString(R.string.card_action_menu), palette.textSecondary,
+                v -> showItemActions(item)));
         return card;
     }
 
@@ -249,22 +625,22 @@ public class RecordingsSectionController {
             Bitmap bmp = null;
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !item.contentUri.isEmpty()) {
-                    bmp = activity.getContentResolver().loadThumbnail(
-                            Uri.parse(item.contentUri), new Size(240, 160), null);
+                    bmp = activity.getContentResolver().loadThumbnail(Uri.parse(item.contentUri), new Size(240, 180), null);
                 } else if (!item.filePath.isEmpty()) {
                     if (item.isVideo) {
-                        bmp = loadVideoThumbLegacy(item.filePath);
+                        @SuppressWarnings("deprecation")
+                        Bitmap vBmp = ThumbnailUtils.createVideoThumbnail(item.filePath, android.provider.MediaStore.Video.Thumbnails.MINI_KIND);
+                        bmp = vBmp;
                     } else {
-                        BitmapFactory.Options opts = new BitmapFactory.Options();
-                        opts.inSampleSize = 4;
-                        bmp = BitmapFactory.decodeFile(item.filePath, opts);
+                        BitmapFactory.Options o = new BitmapFactory.Options();
+                        o.inSampleSize = 4;
+                        bmp = BitmapFactory.decodeFile(item.filePath, o);
                     }
                 }
-            } catch (Throwable ignored) {}
-            final Bitmap finalBmp = bmp;
-            if (finalBmp != null) {
+            } catch (Exception ignored) {}
+            if (bmp != null) {
+                final Bitmap finalBmp = bmp;
                 activity.runOnUiThread(() -> {
-                    if (activity.isFinishing() || activity.isDestroyed()) return;
                     target.clearColorFilter();
                     target.setImageBitmap(finalBmp);
                 });
@@ -272,83 +648,52 @@ public class RecordingsSectionController {
         });
     }
 
-    @SuppressWarnings("deprecation")
-    private static Bitmap loadVideoThumbLegacy(String path) {
-        return ThumbnailUtils.createVideoThumbnail(path, android.provider.MediaStore.Images.Thumbnails.MINI_KIND);
-    }
-
-    private void openMediaItem(MediaItem item) {
+    private void openExternalPhoto(MediaItem item) {
         try {
-            Intent view = new Intent(Intent.ACTION_VIEW);
-            view.setDataAndType(Uri.parse(item.contentUri), item.mimeType);
-            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            activity.startActivity(view);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(Uri.parse(item.contentUri), item.mimeType);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            activity.startActivity(i);
         } catch (Exception e) {
-            Toast.makeText(activity, activity.getString(R.string.media_open_no_app), Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity, e.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
 
-    private void shareMediaItem(MediaItem item) {
-        try {
-            Intent share = new Intent(Intent.ACTION_SEND);
-            share.setType(item.mimeType);
-            share.putExtra(Intent.EXTRA_STREAM, Uri.parse(item.contentUri));
-            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            activity.startActivity(Intent.createChooser(share, activity.getString(R.string.media_action_share)));
-        } catch (Exception e) {
-            Toast.makeText(activity, activity.getString(R.string.media_open_no_app), Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void showMediaMenu(MediaItem item, DateFormat df) {
-        String[] opts = {
-                activity.getString(R.string.media_action_open),
-                activity.getString(R.string.media_action_share),
-                activity.getString(R.string.media_action_details),
-                activity.getString(R.string.media_action_delete)
-        };
-        new AlertDialog.Builder(activity)
-                .setTitle(item.displayName)
-                .setItems(opts, (d, which) -> {
-                    if (which == 0) openMediaItem(item);
-                    else if (which == 1) shareMediaItem(item);
-                    else if (which == 2) showMediaDetails(item, df);
-                    else confirmDelete(item);
-                })
-                .show();
-    }
-
-    private void showMediaDetails(MediaItem item, DateFormat df) {
-        String details = activity.getString(R.string.media_details_template,
-                item.displayName,
-                item.isVideo ? activity.getString(R.string.media_type_video) : activity.getString(R.string.media_type_photo),
-                item.cameraSource.isEmpty() ? activity.getString(R.string.media_camera_unknown) : item.cameraSource,
-                item.dateMillis > 0 ? df.format(new Date(item.dateMillis)) : "-",
-                RecordingsRepository.formatBytes(item.sizeBytes),
-                item.isVideo && item.durationMillis > 0
-                        ? RecordingsRepository.formatDuration(item.durationMillis)
-                        : activity.getString(R.string.media_duration_na));
-        new AlertDialog.Builder(activity)
-                .setTitle(activity.getString(R.string.media_action_details))
-                .setMessage(details)
-                .setPositiveButton(activity.getString(R.string.action_close), null)
-                .show();
-    }
-
-    private void confirmDelete(MediaItem item) {
-        CamLibreComponents.showConfirmationDialog(
-                activity,
-                activity.getString(R.string.confirm_delete_media_title),
-                activity.getString(R.string.confirm_delete_media_msg, item.displayName),
-                activity.getString(R.string.action_delete),
-                () -> ioExecutor.execute(() -> {
-                    boolean ok = RecordingsRepository.deleteSafely(activity, item);
-                    activity.runOnUiThread(() -> {
-                        Toast.makeText(activity,
-                                ok ? activity.getString(R.string.media_deleted) : activity.getString(R.string.media_delete_failed),
-                                Toast.LENGTH_SHORT).show();
-                        if (ok) reload();
-                    });
+    private void showItemActions(MediaItem item) {
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        final android.app.Dialog[] dlgHolder = new android.app.Dialog[1];
+        content.addView(CamLibreComponents.createSettingsRow(
+                activity, palette, activity.getString(R.string.media_action_share), null, null, v -> {
+                    if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+                    Intent share = new Intent(Intent.ACTION_SEND);
+                    share.setType(item.mimeType);
+                    share.putExtra(Intent.EXTRA_STREAM, Uri.parse(item.contentUri));
+                    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    activity.startActivity(Intent.createChooser(share, activity.getString(R.string.media_action_share)));
                 }));
+        content.addView(CamLibreComponents.createSettingsRow(
+                activity, palette, activity.getString(R.string.action_delete), null, null, v -> {
+                    if (dlgHolder[0] != null) dlgHolder[0].dismiss();
+                    CamLibreComponents.showConfirmationDialog(
+                            activity,
+                            activity.getString(R.string.confirm_delete_media_title),
+                            activity.getString(R.string.confirm_delete_media_msg, item.displayName),
+                            activity.getString(R.string.action_delete),
+                            () -> ioExecutor.execute(() -> {
+                                boolean deleted = RecordingsRepository.deleteSafely(activity, item);
+                                activity.runOnUiThread(() -> {
+                                    Toast.makeText(activity,
+                                            deleted ? activity.getString(R.string.media_deleted) : activity.getString(R.string.media_delete_failed),
+                                            Toast.LENGTH_SHORT).show();
+                                    renderActiveSubTab();
+                                });
+                            }));
+                }));
+        dlgHolder[0] = CamLibreComponents.showBottomSheet(activity, palette, item.displayName, content);
+    }
+
+    public void shutdown() {
+        ioExecutor.shutdownNow();
     }
 }

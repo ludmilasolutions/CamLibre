@@ -32,6 +32,31 @@ public class ResourceBudgetManager {
         }
     }
 
+    /**
+     * Smart Resource Manager 2.0 Priority Hierarchy (Fase T):
+     * 1. Safe finalization of recordings (highest — data integrity first)
+     * 2. Active manual recordings
+     * 3. Authorized continuous / scheduled recordings
+     * 4. Selected live camera
+     * 5. Selected historical playback
+     * 6. Other visible grid cameras
+     * 7. Non-urgent exports
+     * 8. Thumbnails & background maintenance
+     */
+    public enum TaskPriority {
+        SAFE_FINALIZATION(1000),
+        ACTIVE_MANUAL_RECORDING(900),
+        AUTHORIZED_AUTO_RECORDING(800),
+        SELECTED_LIVE_CAMERA(700),
+        SELECTED_HISTORICAL_PLAYBACK(600),
+        VISIBLE_GRID_CAMERA(400),
+        NON_URGENT_EXPORT(250),
+        THUMBNAIL_OR_MAINTENANCE(100);
+
+        public final int weight;
+        TaskPriority(int weight) { this.weight = weight; }
+    }
+
     public static final class ResourceBudget {
         public final OperatingProfile profile;
         public final PerformanceTier effectiveTier;
@@ -39,6 +64,10 @@ public class ResourceBudgetManager {
         public final int maxHardwareDecoders;
         public final int maxConcurrentConnects;
         public final int maxActiveRecordings;
+        public final int maxOpenSegments;
+        public final int maxConcurrentExports;
+        public final int maxHistoricalPlaybacks;
+        public final int maxDiskWriteMbps;
         public final int maxMemoryBudgetMb;
         public final boolean preferSecondaryInGrid;
         public final int snapshotRefreshSeconds;
@@ -51,12 +80,33 @@ public class ResourceBudgetManager {
                               int maxMemoryBudgetMb, boolean preferSecondaryInGrid,
                               int snapshotRefreshSeconds, int maxMjpegGridFps,
                               String limitReason) {
+            this(profile, effectiveTier, maxActiveStreams, maxHardwareDecoders,
+                    maxConcurrentConnects, maxActiveRecordings,
+                    Math.max(1, maxActiveRecordings),
+                    1,
+                    Math.max(1, Math.min(4, maxHardwareDecoders)),
+                    Math.max(4, maxActiveRecordings * 6),
+                    maxMemoryBudgetMb, preferSecondaryInGrid, snapshotRefreshSeconds, maxMjpegGridFps, limitReason);
+        }
+
+        public ResourceBudget(OperatingProfile profile, PerformanceTier effectiveTier,
+                              int maxActiveStreams, int maxHardwareDecoders,
+                              int maxConcurrentConnects, int maxActiveRecordings,
+                              int maxOpenSegments, int maxConcurrentExports,
+                              int maxHistoricalPlaybacks, int maxDiskWriteMbps,
+                              int maxMemoryBudgetMb, boolean preferSecondaryInGrid,
+                              int snapshotRefreshSeconds, int maxMjpegGridFps,
+                              String limitReason) {
             this.profile = profile;
             this.effectiveTier = effectiveTier;
             this.maxActiveStreams = Math.max(1, maxActiveStreams);
             this.maxHardwareDecoders = Math.max(1, maxHardwareDecoders);
             this.maxConcurrentConnects = Math.max(1, maxConcurrentConnects);
             this.maxActiveRecordings = Math.max(1, maxActiveRecordings);
+            this.maxOpenSegments = Math.max(1, maxOpenSegments);
+            this.maxConcurrentExports = Math.max(1, maxConcurrentExports);
+            this.maxHistoricalPlaybacks = Math.max(1, Math.min(4, maxHistoricalPlaybacks));
+            this.maxDiskWriteMbps = Math.max(4, maxDiskWriteMbps);
             this.maxMemoryBudgetMb = Math.max(32, maxMemoryBudgetMb);
             this.preferSecondaryInGrid = preferSecondaryInGrid;
             this.snapshotRefreshSeconds = Math.max(5, snapshotRefreshSeconds);
