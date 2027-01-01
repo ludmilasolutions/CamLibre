@@ -221,7 +221,7 @@ public class SettingsSectionController {
                     com.camlibre.app.nvr.LocalNvrEngine nvr = com.camlibre.app.nvr.LocalNvrEngine.getInstance(activity);
                     String nvrBlock = nvr != null ? ("\n" + nvr.buildSanitizedNvrDiagnosticSummary()) : "";
                     String report = "=== CAMLIBRE HARDWARE VALIDATION REPORT 3.0 (SANITIZADO) ===\n"
-                            + "Versión CamLibre: " + SessionDiagnostics.APP_VERSION + " (build 6)\n"
+                            + "Versión CamLibre: " + SessionDiagnostics.APP_VERSION + " (build 10)\n"
                             + devSnap.toSanitizedSummary(devTier) + "\n"
                             + "Perfil operativo: " + prefs.getOperatingProfile().name() + "\n"
                             + "Sesiones activas: " + CameraEngine.getInstance().getConnectionManager().getActiveSessionCount() + "\n"

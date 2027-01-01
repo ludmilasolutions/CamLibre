@@ -2,6 +2,33 @@
 
 All notable changes to CamLibre are documented in this file.
 
+## [2.0.0] - 2027-01-01 (Release Candidate — Mission 07)
+
+### Production Certification, Documentation & Release Readiness
+- Completed final security, manifest, concurrency, and zero-dependency audit across all 96 Java classes (`0` `-Xlint:all` warnings, `0` external dependencies, USD 0 additional cost).
+- Added complete user & governance documentation: `docs/USER-MANUAL.md`, `docs/TROUBLESHOOTING.md`, `PRIVACY-POLICY.md`, `LICENSES-AND-DEPENDENCIES.md`, and the 5 Master Certification Reports (`docs/audit/MASTER-MISSION-FINAL-AUDIT.md`, `docs/audit/PRODUCTION-READINESS-REPORT.md`, `docs/testing/ANDROID-VALIDATION-MATRIX.md`, `docs/security/FINAL-SECURITY-REPORT.md`, `docs/performance/FINAL-PERFORMANCE-REPORT.md`).
+- Expanded automated QA to **116 / 116 suites** (`Mission07ReleaseCertTests`), bumped to `versionCode=10` / `versionName=2.0.0`, preserved original signing certificate for `CamLibre-v2.0.0-release.apk`, and maintained honest `ANDROID_RUNTIME_BLOCKED` / `HARDWARE_REQUIRED` certification status pending physical device execution.
+
+## [1.6.0] - 2027-01-01 (Release Candidate — Mission 06)
+
+### Secure Remote Access & Encrypted Local Config Backup
+- Implemented `RemoteAccessManager` (`com.camlibre.app.remote`) enforcing local-first priority (`LAN_DIRECT` → `VPN_PRIVATE` → `REMOTE_TLS_AUTHORIZED`), Android `TRANSPORT_VPN` and WireGuard/Tailscale overlay detection (`100.64.0.0/10`, `fc00::/7`), explicit opt-in disabled by default, unencrypted WAN warnings, cellular data-saver stream selection, strict TLS certificate validation, and zero UPnP/port-forwarding/cloud relays.
+- Implemented `EncryptedConfigBackupManager` using standard JCA `PBKDF2WithHmacSHA256` (100,000 iterations, random 16B salt) + `AES-256-GCM` (12B IV, 128-bit tag), zero plaintext credentials, zero private recordings, tamper/wrong-password rejection, in-file deduplication, and conflict isolation.
+- Expanded automated QA to **110 / 110 suites** (`Mission06RemoteAccessTests`).
+
+## [1.5.0] - 2027-01-01 (Release Candidate — Mission 05)
+
+### Local Intelligence Engine & Smart Motion Detection
+- Implemented `com.camlibre.app.ai.*`: `DetectionZoneManager` (ROI + Ignore Zones), `MotionDetector` (on-device luma-compensated adaptive background differencing with lighting/night-noise suppression and duration gating; zero facial/biometric recognition), `EventDeduplicator` (honest `NEURAL_OBJECT_MODEL_UNAVAILABLE` status, event merging, cooldown), `SmartAlertManager` (local Android notifications + thermal/battery/recording adaptive throttling), and `EventRecordingCoordinator` (strictly memory-bounded pre-event ring buffer wired to `LocalNvrEngine`).
+- Expanded automated QA to **102 / 102 suites** (`Mission05LocalAiTests`).
+
+## [1.4.1] - 2027-01-01 (Release Candidate — Mission 04.1)
+
+### End-to-End NVR Integration & Reliability Certification
+- Wired full production pipeline (`Camera → ProtocolAdapter → CameraSession → MediaPipeline.EncodedFrameTap → CameraConnectionManager → LocalNvrEngine → SegmentWriter → SegmentFinalizer → RecordingIndexRepository → RecordingTimelineEngine → PlaybackEngine`) supporting headless recording without `Surface`.
+- Fixed filename collisions (`cameraId + sessionId + segmentId + ms + seq`), off-UI async finalization with per-session `writeLock`, safe recovery excluding active temp files while recovering orphan `.publishing` files, `Mp4IntegrityChecker.validateDeepAndroidMedia`, live `evaluateSchedulesTick`, Intelligent Storage 2.0 auto-enforcement, and interactive Timeline/Schedule controls.
+- Expanded automated QA to **94 / 94 suites** (`Mission041IntegrationTests`).
+
 ## [1.4.0] - 2027-01-01 (Release Candidate — Mission 04)
 
 ### CamLibre Local NVR Engine 1.0 & Direct Stream Recording
