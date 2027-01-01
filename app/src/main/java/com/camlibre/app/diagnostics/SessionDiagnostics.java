@@ -17,7 +17,7 @@ import java.util.Locale;
  */
 public class SessionDiagnostics {
 
-    public static final String APP_VERSION = "1.4.1";
+    public static final String APP_VERSION = "1.5.0";
     private static final int MAX_EVENTS = 60;
 
     private final Deque<String> events = new ArrayDeque<>(MAX_EVENTS);
