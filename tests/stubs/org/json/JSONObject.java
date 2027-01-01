@@ -26,6 +26,7 @@ public class JSONObject {
     }
 
     public JSONObject put(String name, int value) throws JSONException { return put(name, Integer.valueOf(value)); }
+    public JSONObject put(String name, long value) throws JSONException { return put(name, Long.valueOf(value)); }
     public JSONObject put(String name, boolean value) throws JSONException { return put(name, Boolean.valueOf(value)); }
 
     public boolean has(String name) { return map.containsKey(name); }
@@ -42,6 +43,15 @@ public class JSONObject {
         if (v instanceof Number) return ((Number) v).intValue();
         if (v instanceof String) {
             try { return Integer.parseInt((String) v); } catch (Exception ignored) {}
+        }
+        return fallback;
+    }
+
+    public long optLong(String name, long fallback) {
+        Object v = map.get(name);
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof String) {
+            try { return Long.parseLong((String) v); } catch (Exception ignored) {}
         }
         return fallback;
     }
