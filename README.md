@@ -2,6 +2,9 @@
 
 App nativa de Android (100% libre de anuncios, rastreadores y nube obligatoria) pensada para cámaras **V380 / V380 Pro** y cualquier cámara Wi-Fi estándar (**RTSP, ONVIF, HTTP/MJPEG**).
 
+## Descarga directa (Android 8.0+)
+- **[Descargar CamLibre-v1.0.apk (66 KB)](https://github.com/ludmilasolutions/CamLibre/raw/main/releases/CamLibre-v1.0.apk)**
+
 ## Características
 - **Protocolo nativo V380 / V380 Pro (LAN puerto 8800)**:
   - Autenticación doble AES-128-ECB con detección automática de firmware clásico (`v2`) y moderno (`v31`).
