@@ -328,5 +328,64 @@
     <string name="settings_custom_max_streams">Máximo de streams activos (personalizado)</string>
     <string name="settings_device_capabilities">Capacidades del dispositivo</string>
     <string name="settings_hw_validation_export">Exportar reporte de validación física</string>
-    <string name="settings_hw_validation_export_sub">Modelo, MediaCodec, clasificación, térmica y errores sanitizados (sin contraseñas)</string>
+    <string name="settings_hw_validation_export_sub">Modelo, MediaCodec, clasificación, salud NVR y errores sanitizados (sin contraseñas)</string>
+
+    <!-- Mission 04: Motor NVR Local, Grabación Inteligente, Línea de Tiempo, Reproducción y Almacenamiento -->
+    <string name="nvr_notif_channel_name">Grabación local de cámaras</string>
+    <string name="nvr_notif_channel_desc">Indica cuándo CamLibre está grabando cámaras locales autorizadas</string>
+    <string name="nvr_notif_title">Grabación CamLibre activa</string>
+    <string name="nvr_notif_body">Grabando %1$d cámara(s) local(es) autorizada(s)</string>
+    <string name="nvr_notif_stop">Detener todo</string>
+
+    <string name="nvr_tab_summary">Resumen</string>
+    <string name="nvr_tab_timeline">Línea de tiempo</string>
+    <string name="nvr_tab_files">Archivos</string>
+    <string name="nvr_tab_schedules">Programaciones</string>
+    <string name="nvr_tab_protected">Protegidos</string>
+    <string name="nvr_tab_storage">Almacenamiento</string>
+
+    <string name="nvr_summary_active">Grabaciones NVR activas: %1$d</string>
+    <string name="nvr_summary_indexed">Segmentos indexados: %1$d • Protegidos: %2$d</string>
+    <string name="nvr_summary_schedules">Programaciones guardadas: %1$d</string>
+    <string name="nvr_summary_recovery_btn">Analizar y recuperar archivos interrumpidos</string>
+    <string name="nvr_summary_recovery_result">Recuperación: %1$d recuperados, %2$d irrecuperables, %3$d faltantes en índice</string>
+    <string name="nvr_summary_stop_all">Detener todas las grabaciones activas</string>
+
+    <string name="nvr_timeline_zoom">Zoom</string>
+    <string name="nvr_timeline_prev_day">Día anterior</string>
+    <string name="nvr_timeline_next_day">Día siguiente</string>
+    <string name="nvr_timeline_empty">No hay segmentos grabados para esta cámara y fecha.</string>
+    <string name="nvr_timeline_gap">Interrupción / sin grabación</string>
+
+    <string name="nvr_schedule_add">+ Nueva programación</string>
+    <string name="nvr_schedule_empty">Todavía no hay programaciones de grabación configuradas.</string>
+    <string name="nvr_schedule_conflict">Atención: esta programación se superpone con otra en la misma cámara.</string>
+    <string name="nvr_schedule_android_note">Las políticas de batería y segundo plano de Android pueden retrasar u omitir inicios automáticos.</string>
+
+    <string name="nvr_protected_empty">Todavía no hay grabaciones protegidas ni marcadores.</string>
+    <string name="nvr_protect_action">Proteger grabación</string>
+    <string name="nvr_unprotect_action">Quitar protección</string>
+    <string name="nvr_protected_delete_title">¿Eliminar grabación protegida?</string>
+    <string name="nvr_protected_delete_msg">Esta grabación está protegida contra la retención automática. ¿Confirmás eliminar permanentemente \"%1$s\"?</string>
+    <string name="nvr_bookmark_add">+ Agregar marcador</string>
+    <string name="nvr_bookmark_title_hint">Título del marcador</string>
+    <string name="nvr_bookmark_note_hint">Nota local (opcional)</string>
+
+    <string name="nvr_storage_budget_label">Presupuesto de almacenamiento CamLibre</string>
+    <string name="nvr_storage_retention_label">Política de retención automática</string>
+    <string name="nvr_storage_retention_optin_title">¿Activar eliminación automática?</string>
+    <string name="nvr_storage_retention_optin_msg">CamLibre solo eliminará grabaciones propias NO PROTEGIDAS vencidas o más antiguas. Nunca borra archivos protegidos, grabaciones activas ni archivos personales ajenos a CamLibre.</string>
+    <string name="nvr_storage_forecast_label">Estimación de autonomía</string>
+    <string name="nvr_storage_run_retention">Aplicar retención ahora</string>
+
+    <string name="playback_title">Reproducción local</string>
+    <string name="playback_speed">Velocidad %1$.1fx</string>
+    <string name="playback_rewind">-10s</string>
+    <string name="playback_forward">+10s</string>
+    <string name="playback_prev_seg">Seg. anterior</string>
+    <string name="playback_next_seg">Seg. siguiente</string>
+    <string name="playback_export">Exportar sin pérdida</string>
+    <string name="playback_exported">Exportado con seguridad en %1$s</string>
+    <string name="playback_video_only">Solo video (sin pista de audio)</string>
+    <string name="playback_multi_note">La reproducción histórica multicámara respeta los límites del Smart Resource Manager.</string>
 </resources>

@@ -328,5 +328,64 @@
     <string name="settings_custom_max_streams">Custom max active streams</string>
     <string name="settings_device_capabilities">Device capability profile</string>
     <string name="settings_hw_validation_export">Export Hardware Validation report</string>
-    <string name="settings_hw_validation_export_sub">Device model, MediaCodec, tier, thermal &amp; sanitized errors (no passwords)</string>
+    <string name="settings_hw_validation_export_sub">Device model, MediaCodec, tier, NVR health &amp; sanitized errors (no passwords)</string>
+
+    <!-- Mission 04: Local NVR, Smart Recording, Timeline, Playback & Storage -->
+    <string name="nvr_notif_channel_name">Local camera recording</string>
+    <string name="nvr_notif_channel_desc">Shows when CamLibre is actively recording authorized local cameras</string>
+    <string name="nvr_notif_title">CamLibre Recording Active</string>
+    <string name="nvr_notif_body">Recording %1$d authorized local camera(s)</string>
+    <string name="nvr_notif_stop">Stop all</string>
+
+    <string name="nvr_tab_summary">Summary</string>
+    <string name="nvr_tab_timeline">Timeline</string>
+    <string name="nvr_tab_files">Files</string>
+    <string name="nvr_tab_schedules">Schedules</string>
+    <string name="nvr_tab_protected">Protected</string>
+    <string name="nvr_tab_storage">Storage</string>
+
+    <string name="nvr_summary_active">Active NVR recordings: %1$d</string>
+    <string name="nvr_summary_indexed">Indexed segments: %1$d • Protected: %2$d</string>
+    <string name="nvr_summary_schedules">Configured schedules: %1$d</string>
+    <string name="nvr_summary_recovery_btn">Scan &amp; recover interrupted files</string>
+    <string name="nvr_summary_recovery_result">Recovery scan: %1$d recovered, %2$d unrecoverable, %3$d missing in index</string>
+    <string name="nvr_summary_stop_all">Stop all active recordings</string>
+
+    <string name="nvr_timeline_zoom">Zoom</string>
+    <string name="nvr_timeline_prev_day">Previous day</string>
+    <string name="nvr_timeline_next_day">Next day</string>
+    <string name="nvr_timeline_empty">No recorded segments for this camera and date.</string>
+    <string name="nvr_timeline_gap">Gap / interruption</string>
+
+    <string name="nvr_schedule_add">+ New schedule</string>
+    <string name="nvr_schedule_empty">No recording schedules configured yet.</string>
+    <string name="nvr_schedule_conflict">Warning: this schedule overlaps an existing schedule on the same camera.</string>
+    <string name="nvr_schedule_android_note">Android battery/background policies may delay or block unattended starts.</string>
+
+    <string name="nvr_protected_empty">No protected recordings or bookmarks yet.</string>
+    <string name="nvr_protect_action">Protect recording</string>
+    <string name="nvr_unprotect_action">Remove protection</string>
+    <string name="nvr_protected_delete_title">Delete protected recording?</string>
+    <string name="nvr_protected_delete_msg">This recording is protected against auto-retention. Confirm permanent deletion of \"%1$s\"?</string>
+    <string name="nvr_bookmark_add">+ Add bookmark</string>
+    <string name="nvr_bookmark_title_hint">Bookmark title</string>
+    <string name="nvr_bookmark_note_hint">Local note (optional)</string>
+
+    <string name="nvr_storage_budget_label">CamLibre storage budget</string>
+    <string name="nvr_storage_retention_label">Auto-retention policy</string>
+    <string name="nvr_storage_retention_optin_title">Enable automatic deletion?</string>
+    <string name="nvr_storage_retention_optin_msg">CamLibre will only delete expired or oldest UNPROTECTED CamLibre recordings. Protected recordings, active streams, and personal files outside CamLibre are never deleted.</string>
+    <string name="nvr_storage_forecast_label">Autonomy forecast</string>
+    <string name="nvr_storage_run_retention">Apply retention policy now</string>
+
+    <string name="playback_title">Local Playback</string>
+    <string name="playback_speed">Speed %1$.1fx</string>
+    <string name="playback_rewind">-10s</string>
+    <string name="playback_forward">+10s</string>
+    <string name="playback_prev_seg">Prev segment</string>
+    <string name="playback_next_seg">Next segment</string>
+    <string name="playback_export">Export lossless</string>
+    <string name="playback_exported">Exported safely to %1$s</string>
+    <string name="playback_video_only">Video only (no audio track)</string>
+    <string name="playback_multi_note">Multi-camera historical playback respects Smart Resource Manager limits.</string>
 </resources>
