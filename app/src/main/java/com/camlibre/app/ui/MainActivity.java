@@ -21,9 +21,14 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.camlibre.app.R;
+import com.camlibre.app.compatibility.DeviceCompatibilityEntry;
+import com.camlibre.app.discovery.CameraDiscoveryManager;
 import com.camlibre.app.discovery.NetworkScanner;
+import com.camlibre.app.engine.CameraEngine;
+import com.camlibre.app.engine.ProbeResult;
 import com.camlibre.app.model.CameraProfile;
 import com.camlibre.app.model.DiscoveredCamera;
+import com.camlibre.app.onboarding.SmartOnboardingController;
 import com.camlibre.app.security.SecureCredentialCipher;
 import com.camlibre.app.security.UrlSanitizer;
 import com.camlibre.app.storage.CameraStore;
@@ -32,9 +37,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * MainActivity decoupled from protocol implementations.
+ * Uses CameraEngine, CameraDiscoveryManager, SmartOnboardingController,
+ * and CameraCompatibilityRegistry exclusively.
+ */
 public class MainActivity extends Activity {
 
     private CameraStore store;
+    private CameraEngine engine;
+    private CameraDiscoveryManager discoveryManager;
+    private SmartOnboardingController onboardingController;
+
     private LinearLayout camerasContainer;
     private LinearLayout scanStatusBox;
     private LinearLayout discoveredContainer;
@@ -42,7 +56,6 @@ public class MainActivity extends Activity {
     private TextView txtScanStatus;
     private Button btnScan;
 
-    private NetworkScanner activeScanner;
     private final Map<String, View> discoveredRowMap = new HashMap<>();
 
     @Override
@@ -51,6 +64,10 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
 
         store = new CameraStore(this);
+        engine = CameraEngine.getInstance();
+        discoveryManager = new CameraDiscoveryManager(this, engine.getConnectionManager());
+        onboardingController = new SmartOnboardingController(engine.getConnectionManager());
+
         camerasContainer = findViewById(R.id.camerasContainer);
         scanStatusBox = findViewById(R.id.scanStatusBox);
         discoveredContainer = findViewById(R.id.discoveredContainer);
@@ -58,9 +75,9 @@ public class MainActivity extends Activity {
         txtScanStatus = findViewById(R.id.txtScanStatus);
         btnScan = findViewById(R.id.btnScan);
 
-        btnScan.setOnClickListener(v -> startNetworkScan());
-        findViewById(R.id.btnAddCamera).setOnClickListener(v -> showCameraEditorDialog(null, null));
-        findViewById(R.id.btnCeshi).setOnClickListener(v -> showCeshiHelperDialog());
+        btnScan.setOnClickListener(v -> confirmAndStartScan());
+        findViewById(R.id.btnAddCamera).setOnClickListener(v -> showSmartOnboardingDialog(null, null));
+        findViewById(R.id.btnCeshi).setOnClickListener(v -> showToolsMenuDialog());
 
         renderSavedCameras();
     }
@@ -84,20 +101,29 @@ public class MainActivity extends Activity {
     }
 
     private void cancelActiveScan() {
-        if (activeScanner != null) {
-            activeScanner.cancel();
-            activeScanner = null;
+        if (discoveryManager != null) {
+            discoveryManager.cancel();
         }
-        if (btnScan != null) {
-            btnScan.setEnabled(true);
-        }
-        if (scanProgress != null) {
-            scanProgress.setVisibility(View.GONE);
-        }
+        if (btnScan != null) btnScan.setEnabled(true);
+        if (scanProgress != null) scanProgress.setVisibility(View.GONE);
     }
 
     private boolean isUiAlive() {
         return !isFinishing() && !isDestroyed();
+    }
+
+    private void confirmAndStartScan() {
+        List<NetworkScanner.LanInterface> lans = CameraDiscoveryManager.listLocalInterfaces();
+        String lanDesc = lans.isEmpty()
+                ? "No se detectó una red Wi-Fi privada activa."
+                : ("Red local autorizada: " + lans.get(0).localIp + "/" + lans.get(0).prefixLength);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Confirmar descubrimiento local")
+                .setMessage(lanDesc + "\n\nCamLibre buscará cámaras únicamente dentro de tu red Wi-Fi local (ONVIF WS-Discovery, V380 UDP y puertos locales). Nunca escanea Internet ni prueba contraseñas automáticamente.")
+                .setPositiveButton("Iniciar escaneo", (d, w) -> startNetworkScan())
+                .setNegativeButton("Cancelar", null)
+                .show();
     }
 
     private void startNetworkScan() {
@@ -109,13 +135,11 @@ public class MainActivity extends Activity {
         txtScanStatus.setText("Buscando cámaras en tu red Wi-Fi local...");
         btnScan.setEnabled(false);
 
-        final NetworkScanner scanner = new NetworkScanner(this);
-        activeScanner = scanner;
-        scanner.scanAsync(new NetworkScanner.Callback() {
+        discoveryManager.startLocalScan(new NetworkScanner.Callback() {
             @Override
             public void onCameraFound(DiscoveredCamera camera) {
                 runOnUiThread(() -> {
-                    if (!isUiAlive() || activeScanner != scanner) return;
+                    if (!isUiAlive()) return;
                     addOrReplaceDiscoveredCameraRow(camera);
                 });
             }
@@ -123,7 +147,7 @@ public class MainActivity extends Activity {
             @Override
             public void onProgress(String message) {
                 runOnUiThread(() -> {
-                    if (!isUiAlive() || activeScanner != scanner) return;
+                    if (!isUiAlive()) return;
                     txtScanStatus.setText(message);
                 });
             }
@@ -131,13 +155,13 @@ public class MainActivity extends Activity {
             @Override
             public void onFinished(int totalFound) {
                 runOnUiThread(() -> {
-                    if (!isUiAlive() || activeScanner != scanner) return;
+                    if (!isUiAlive()) return;
                     scanProgress.setVisibility(View.GONE);
                     btnScan.setEnabled(true);
                     if (totalFound == 0) {
-                        txtScanStatus.setText("No se detectaron cámaras automáticamente en la LAN. Verificá tu Wi-Fi o agregala manualmente.");
+                        txtScanStatus.setText("No se detectaron dispositivos automáticamente en la LAN. Podés agregarla manualmente con '+ Agregar'.");
                     } else {
-                        txtScanStatus.setText("Se encontraron " + totalFound + " dispositivo(s). Verificá las credenciales al agregar:");
+                        txtScanStatus.setText("Se encontraron " + totalFound + " dispositivo(s). Tocá 'Configurar' para autenticar y probar conexión:");
                     }
                 });
             }
@@ -147,9 +171,7 @@ public class MainActivity extends Activity {
     private void addOrReplaceDiscoveredCameraRow(DiscoveredCamera cam) {
         String key = cam.getUniqueKey();
         View old = discoveredRowMap.get(key);
-        if (old != null) {
-            discoveredContainer.removeView(old);
-        }
+        if (old != null) discoveredContainer.removeView(old);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -179,7 +201,7 @@ public class MainActivity extends Activity {
         btnLp.leftMargin = dp(8);
         btnUse.setLayoutParams(btnLp);
         btnUse.setPadding(dp(12), 0, dp(12), 0);
-        btnUse.setOnClickListener(v -> showCameraEditorDialog(null, cam));
+        btnUse.setOnClickListener(v -> showSmartOnboardingDialog(null, cam));
 
         row.addView(info);
         row.addView(btnUse);
@@ -221,9 +243,9 @@ public class MainActivity extends Activity {
             TextView desc = new TextView(this);
             desc.setText(
                     "1. Conectá tu celular al mismo Wi-Fi local que tu cámara.\n" +
-                    "2. Tocá 'Escanear Wi-Fi' para detectar dispositivos en tu LAN privada.\n" +
-                    "3. También podés agregar cámaras V380 Pro, RTSP o HTTP/MJPEG tocando '+ Agregar'.\n\n" +
-                    "Seguridad: tus contraseñas se cifran con Android Keystore (AES-256-GCM) y nunca se respaldan en la nube. Usá protocolos heredados (V380/RTSP/HTTP) únicamente en redes Wi-Fi locales de confianza."
+                    "2. Tocá 'Escanear Wi-Fi' para descubrir dispositivos ONVIF/V380 en tu LAN.\n" +
+                    "3. Tocá '+ Agregar' para usar el Asistente Inteligente (IP, ONVIF, RTSP/RTSPS, V380 o HTTP/MJPEG) con prueba de conexión antes de guardar.\n\n" +
+                    "Privacidad: credenciales cifradas con Android Keystore (AES-256-GCM), sin publicidad y sin nube obligatoria."
             );
             desc.setTextColor(Color.parseColor("#94A3B8"));
             desc.setTextSize(13f);
@@ -277,10 +299,19 @@ public class MainActivity extends Activity {
         sub.setText(cam.getSubtitle());
         sub.setTextColor(Color.parseColor("#94A3B8"));
         sub.setTextSize(12.5f);
-        sub.setPadding(0, dp(4), 0, dp(8));
+        sub.setPadding(0, dp(4), 0, dp(4));
 
         card.addView(top);
         card.addView(sub);
+
+        if (cam.verifiedCapabilities != null) {
+            TextView caps = new TextView(this);
+            caps.setText("Capacidades: " + cam.verifiedCapabilities.toShortSummary());
+            caps.setTextColor(Color.parseColor("#38BDF8"));
+            caps.setTextSize(11.5f);
+            caps.setPadding(0, 0, 0, dp(8));
+            card.addView(caps);
+        }
 
         if (cam.credentialDecryptFailed) {
             TextView err = new TextView(this);
@@ -317,7 +348,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         editLp.rightMargin = dp(8);
         btnEdit.setLayoutParams(editLp);
-        btnEdit.setOnClickListener(v -> showCameraEditorDialog(cam, null));
+        btnEdit.setOnClickListener(v -> showSmartOnboardingDialog(cam, null));
 
         Button btnDel = new Button(this);
         btnDel.setText("Borrar");
@@ -355,8 +386,12 @@ public class MainActivity extends Activity {
         startActivity(intent);
     }
 
-    private void showCameraEditorDialog(CameraProfile existing, DiscoveredCamera discovered) {
-        CameraProfile draft = existing != null ? existing : new CameraProfile();
+    /**
+     * Smart Camera Onboarding wizard dialog (Fase I) with pre-save Test Connection button,
+     * capability preview, and friendly Spanish error classification.
+     */
+    private void showSmartOnboardingDialog(CameraProfile existing, DiscoveredCamera discovered) {
+        final CameraProfile draft = existing != null ? existing : new CameraProfile();
         if (discovered != null) {
             draft.name = discovered.label;
             draft.protocol = discovered.protocol;
@@ -364,6 +399,7 @@ public class MainActivity extends Activity {
             draft.port = discovered.port;
             draft.deviceId = discovered.deviceId;
             draft.mac = discovered.mac;
+            draft.onvifEndpoint = discovered.onvifXAddr;
             draft.streamUrl = discovered.suggestedUrl;
         }
 
@@ -376,121 +412,160 @@ public class MainActivity extends Activity {
 
         EditText edtName = addInput(form, "Nombre de la cámara", draft.name, InputType.TYPE_CLASS_TEXT);
 
-        form.addView(makeLabel("Protocolo"));
-        Spinner spProto = new Spinner(this);
-        String[] protos = {
-                "V380 Pro (LAN Puerto 8800)",
-                "RTSP Universal (H.264 / H.265)",
-                "HTTP / MJPEG (Universal)"
-        };
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, protos);
-        spProto.setAdapter(adapter);
-        if (CameraProfile.PROTO_RTSP.equals(draft.protocol)) spProto.setSelection(1);
-        else if (CameraProfile.PROTO_MJPEG.equals(draft.protocol)) spProto.setSelection(2);
-        else spProto.setSelection(0);
-        form.addView(spProto);
+        form.addView(makeLabel("Modo de conexión"));
+        Spinner spMode = new Spinner(this);
+        SmartOnboardingController.OnboardingMode[] modes = SmartOnboardingController.OnboardingMode.values();
+        String[] modeLabels = new String[modes.length];
+        for (int i = 0; i < modes.length; i++) modeLabels[i] = modes[i].label;
+        spMode.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, modeLabels));
 
-        LinearLayout v380Box = new LinearLayout(this);
-        v380Box.setOrientation(LinearLayout.VERTICAL);
-        EditText edtIp = addInput(v380Box, "IP local de la cámara (ej. 192.168.1.50)", draft.ip, InputType.TYPE_CLASS_TEXT);
-        EditText edtPort = addInput(v380Box, "Puerto TCP (por defecto 8800)", String.valueOf(draft.port > 0 ? draft.port : 8800), InputType.TYPE_CLASS_NUMBER);
-        EditText edtDevId = addInput(v380Box, "Device ID (número de 8 dígitos del equipo)", draft.deviceId, InputType.TYPE_CLASS_NUMBER);
-        form.addView(v380Box);
+        if (CameraProfile.PROTO_ONVIF.equals(draft.protocol)) spMode.setSelection(1);
+        else if (CameraProfile.PROTO_RTSP.equals(draft.protocol) || CameraProfile.PROTO_RTSPS.equals(draft.protocol)) spMode.setSelection(2);
+        else if (CameraProfile.PROTO_V380.equals(draft.protocol)) spMode.setSelection(3);
+        else if (CameraProfile.PROTO_MJPEG.equals(draft.protocol)) spMode.setSelection(4);
+        else spMode.setSelection(0);
+        form.addView(spMode);
+
+        LinearLayout ipBox = new LinearLayout(this);
+        ipBox.setOrientation(LinearLayout.VERTICAL);
+        EditText edtIp = addInput(ipBox, "IP local (IPv4/IPv6 o hostname local)", draft.ip, InputType.TYPE_CLASS_TEXT);
+        EditText edtPort = addInput(ipBox, "Puerto (80 ONVIF / 8800 V380 / 554 RTSP)",
+                String.valueOf(draft.port > 0 ? draft.port : 80), InputType.TYPE_CLASS_NUMBER);
+        EditText edtDevId = addInput(ipBox, "Device ID (solo requerido para V380)", draft.deviceId, InputType.TYPE_CLASS_NUMBER);
+        form.addView(ipBox);
+
+        LinearLayout onvifBox = new LinearLayout(this);
+        onvifBox.setOrientation(LinearLayout.VERTICAL);
+        EditText edtOnvif = addInput(onvifBox, "Endpoint ONVIF (ej. http://192.168.1.50/onvif/device_service)",
+                draft.onvifEndpoint, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        form.addView(onvifBox);
 
         LinearLayout urlBox = new LinearLayout(this);
         urlBox.setOrientation(LinearLayout.VERTICAL);
-        EditText edtUrl = addInput(urlBox, "URL del stream (sin contraseña incrustada)", draft.streamUrl,
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-
-        TextView presetHint = new TextView(this);
-        presetHint.setText("Rutas comunes (verificar según tu modelo): rtsp://IP:554/live/ch00_0 • /stream1 • http://IP:8080/mjpeg");
-        presetHint.setTextSize(11.5f);
-        presetHint.setTextColor(Color.parseColor("#94A3B8"));
-        presetHint.setPadding(0, dp(4), 0, dp(4));
-        urlBox.addView(presetHint);
+        EditText edtUrl = addInput(urlBox, "URL del stream (rtsp://, rtsps://, http:// o https://)",
+                draft.streamUrl, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         form.addView(urlBox);
 
-        EditText edtUser = addInput(form, "Usuario del dispositivo (por defecto admin)", draft.username, InputType.TYPE_CLASS_TEXT);
-        EditText edtPass = addInput(form, "Contraseña del dispositivo (se cifra con Keystore)", draft.password,
+        EditText edtUser = addInput(form, "Usuario autorizado del dispositivo", draft.username, InputType.TYPE_CLASS_TEXT);
+        EditText edtPass = addInput(form, "Contraseña del dispositivo (cifrada con Keystore)", draft.password,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
 
+        form.addView(makeLabel("Calidad predeterminada"));
+        Spinner spQuality = new Spinner(this);
+        spQuality.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{ "Alta (Stream principal / HD)", "Fluida (Stream secundario / SD)" }));
+        spQuality.setSelection(draft.hdQuality ? 0 : 1);
+        form.addView(spQuality);
+
+        // Pre-save Test Connection button + live result card
+        Button btnTest = new Button(this);
+        btnTest.setText("🔍 Probar conexión y detectar capacidades");
+        btnTest.setAllCaps(false);
+        btnTest.setTextColor(Color.parseColor("#06121A"));
+        btnTest.setBackgroundResource(R.drawable.bg_btn_primary);
+        LinearLayout.LayoutParams testLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        testLp.topMargin = dp(12);
+        btnTest.setLayoutParams(testLp);
+        form.addView(btnTest);
+
+        TextView txtTestResult = new TextView(this);
+        txtTestResult.setTextSize(12.5f);
+        txtTestResult.setTextColor(Color.parseColor("#94A3B8"));
+        txtTestResult.setPadding(0, dp(8), 0, dp(4));
+        txtTestResult.setText("Tip: probá la conexión antes de guardar para verificar modelo, streams reales y capacidades.");
+        form.addView(txtTestResult);
+
         TextView secNotice = new TextView(this);
-        secNotice.setText("Aviso: V380 LAN, RTSP y HTTP transmiten video sin cifrado TLS en la red local. Usá CamLibre únicamente en redes Wi-Fi confiables y con dispositivos propios o autorizados.");
+        secNotice.setText("Seguridad: usá CamLibre solo con dispositivos propios o autorizados en redes Wi-Fi locales de confianza.");
         secNotice.setTextSize(11f);
         secNotice.setTextColor(Color.parseColor("#F59E0B"));
-        secNotice.setPadding(0, dp(10), 0, dp(4));
+        secNotice.setPadding(0, dp(6), 0, dp(4));
         form.addView(secNotice);
 
-        spProto.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+        spMode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                if (pos == 0) {
-                    v380Box.setVisibility(View.VISIBLE);
-                    urlBox.setVisibility(View.GONE);
-                } else {
-                    v380Box.setVisibility(View.GONE);
-                    urlBox.setVisibility(View.VISIBLE);
-                    if (edtUrl.getText().toString().trim().isEmpty()) {
-                        String ipGuess = edtIp.getText().toString().trim();
-                        if (ipGuess.isEmpty()) ipGuess = "192.168.1.50";
-                        edtUrl.setText(pos == 1
-                                ? "rtsp://" + ipGuess + ":554/live/ch00_0"
-                                : "http://" + ipGuess + ":8080/mjpeg");
-                    }
-                }
+                SmartOnboardingController.OnboardingMode m = modes[pos];
+                ipBox.setVisibility((m == SmartOnboardingController.OnboardingMode.AUTO_BY_IP
+                        || m == SmartOnboardingController.OnboardingMode.V380
+                        || m == SmartOnboardingController.OnboardingMode.ONVIF) ? View.VISIBLE : View.GONE);
+                onvifBox.setVisibility(m == SmartOnboardingController.OnboardingMode.ONVIF ? View.VISIBLE : View.GONE);
+                urlBox.setVisibility((m == SmartOnboardingController.OnboardingMode.RTSP
+                        || m == SmartOnboardingController.OnboardingMode.MJPEG) ? View.VISIBLE : View.GONE);
+                edtDevId.setVisibility((m == SmartOnboardingController.OnboardingMode.V380
+                        || m == SmartOnboardingController.OnboardingMode.AUTO_BY_IP) ? View.VISIBLE : View.GONE);
             }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
 
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {}
+        Runnable populateDraftFromUi = () -> {
+            SmartOnboardingController.OnboardingMode m = modes[spMode.getSelectedItemPosition()];
+            draft.name = edtName.getText().toString().trim();
+            if (draft.name.isEmpty()) draft.name = "Mi Cámara";
+            draft.ip = edtIp.getText().toString().trim();
+            try {
+                int p = Integer.parseInt(edtPort.getText().toString().trim());
+                draft.port = (p > 0 && p <= 65535) ? p : (m == SmartOnboardingController.OnboardingMode.V380 ? 8800 : 80);
+            } catch (Exception e) {
+                draft.port = (m == SmartOnboardingController.OnboardingMode.V380 ? 8800 : 80);
+            }
+            draft.deviceId = edtDevId.getText().toString().trim();
+            draft.onvifEndpoint = edtOnvif.getText().toString().trim();
+            draft.streamUrl = edtUrl.getText().toString().trim();
+            draft.username = edtUser.getText().toString().trim();
+            if (draft.username.isEmpty()) draft.username = "admin";
+            draft.password = edtPass.getText().toString();
+            draft.hdQuality = spQuality.getSelectedItemPosition() == 0;
+
+            if (m == SmartOnboardingController.OnboardingMode.ONVIF) draft.protocol = CameraProfile.PROTO_ONVIF;
+            else if (m == SmartOnboardingController.OnboardingMode.RTSP) {
+                draft.protocol = draft.streamUrl.toLowerCase().startsWith("rtsps://")
+                        ? CameraProfile.PROTO_RTSPS : CameraProfile.PROTO_RTSP;
+            } else if (m == SmartOnboardingController.OnboardingMode.V380) draft.protocol = CameraProfile.PROTO_V380;
+            else if (m == SmartOnboardingController.OnboardingMode.MJPEG) draft.protocol = CameraProfile.PROTO_MJPEG;
+            else draft.protocol = CameraProfile.PROTO_ONVIF;
+            draft.normalizeCredentialsFromUrl();
+        };
+
+        btnTest.setOnClickListener(v -> {
+            populateDraftFromUi.run();
+            SmartOnboardingController.OnboardingMode m = modes[spMode.getSelectedItemPosition()];
+            btnTest.setEnabled(false);
+            txtTestResult.setTextColor(Color.parseColor("#38BDF8"));
+            txtTestResult.setText("Probando conexión con el dispositivo...");
+
+            onboardingController.testAndEnrichAsync(draft, m, 6000, (ProbeResult res, CameraProfile enriched) ->
+                    runOnUiThread(() -> {
+                        if (!isUiAlive()) return;
+                        btnTest.setEnabled(true);
+                        if (res.success) {
+                            txtTestResult.setTextColor(Color.parseColor("#00D4AA"));
+                            String devTitle = (!res.manufacturer.isEmpty() ? res.manufacturer + " " + res.model : res.protocol.displayName).trim();
+                            txtTestResult.setText("✓ Conexión verificada (" + devTitle + ")\n"
+                                    + "Protocolo: " + res.protocol.displayName + "\n"
+                                    + "Capacidades: " + res.capabilities.toShortSummary() + "\n"
+                                    + "Streams detectados: " + res.streams.size());
+                            if (!enriched.name.isEmpty()) edtName.setText(enriched.name);
+                            if (!enriched.streamUrl.isEmpty()) edtUrl.setText(enriched.streamUrl);
+                            if (!enriched.onvifEndpoint.isEmpty()) edtOnvif.setText(enriched.onvifEndpoint);
+                        } else {
+                            txtTestResult.setTextColor(Color.parseColor("#F87171"));
+                            String errMsg = res.error != null ? res.error.userMessage : "No se pudo conectar";
+                            txtTestResult.setText("✗ " + errMsg);
+                        }
+                    }));
         });
 
         new AlertDialog.Builder(this)
-                .setTitle(existing == null ? "Agregar Cámara Wi-Fi" : "Editar Cámara")
+                .setTitle(existing == null ? "Asistente Inteligente de Cámara" : "Editar Cámara")
                 .setView(scroll)
                 .setPositiveButton("Guardar", (dialog, which) -> {
-                    int sel = spProto.getSelectedItemPosition();
-                    draft.name = edtName.getText().toString().trim();
-                    if (draft.name.isEmpty()) draft.name = "Mi Cámara";
-                    draft.username = edtUser.getText().toString().trim();
-                    if (draft.username.isEmpty()) draft.username = "admin";
-                    draft.password = edtPass.getText().toString();
-
-                    if (sel == 0) {
-                        draft.protocol = CameraProfile.PROTO_V380;
-                        draft.ip = edtIp.getText().toString().trim();
-                        try {
-                            int parsedPort = Integer.parseInt(edtPort.getText().toString().trim());
-                            draft.port = (parsedPort > 0 && parsedPort <= 65535) ? parsedPort : 8800;
-                        } catch (Exception e) {
-                            draft.port = 8800;
-                        }
-                        draft.deviceId = edtDevId.getText().toString().trim();
-                        if (draft.ip.isEmpty() || draft.deviceId.isEmpty()) {
-                            Toast.makeText(this, "Ingresá la IP y el Device ID de tu cámara V380", Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                    } else if (sel == 1) {
-                        draft.protocol = CameraProfile.PROTO_RTSP;
-                        draft.streamUrl = edtUrl.getText().toString().trim();
-                        if (!draft.streamUrl.startsWith("rtsp://")) {
-                            Toast.makeText(this, "La URL RTSP debe empezar con rtsp://", Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                    } else {
-                        draft.protocol = CameraProfile.PROTO_MJPEG;
-                        draft.streamUrl = edtUrl.getText().toString().trim();
-                        if (!draft.streamUrl.startsWith("http://") && !draft.streamUrl.startsWith("https://")) {
-                            Toast.makeText(this, "La URL HTTP/MJPEG debe empezar con http:// o https://", Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                    }
-
-                    draft.normalizeCredentialsFromUrl();
+                    populateDraftFromUi.run();
                     String targetHost = draft.getTargetHost();
                     if (!targetHost.isEmpty() && !UrlSanitizer.isPrivateLanHost(targetHost)) {
-                        Toast.makeText(this, "Advertencia: '" + targetHost + "' no es una IP de red local privada.", Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, "Advertencia: '" + targetHost + "' no es una IP local privada.", Toast.LENGTH_LONG).show();
                     }
-
                     try {
                         store.upsert(draft);
                         renderSavedCameras();
@@ -503,15 +578,43 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void showToolsMenuDialog() {
+        String[] options = {
+                "Desbloquear RTSP en V380 (ceshi.ini)",
+                "Ver guía de compatibilidad de marcas (21 familias)"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Herramientas y Compatibilidad")
+                .setItems(options, (d, which) -> {
+                    if (which == 0) showCeshiHelperDialog();
+                    else showCompatibilityRegistryDialog();
+                })
+                .show();
+    }
+
+    private void showCompatibilityRegistryDialog() {
+        StringBuilder sb = new StringBuilder();
+        for (DeviceCompatibilityEntry e : engine.getCompatibilityRegistry().getAll()) {
+            sb.append("• ").append(e.vendorOrPlatform)
+                    .append(" [").append(e.status.label).append("]\n")
+                    .append("  Protocolos: ").append(e.documentedProtocols.isEmpty() ? "Ninguno abierto" : e.documentedProtocols).append("\n")
+                    .append("  Nota: ").append(e.limitations).append("\n\n");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Registro de Compatibilidad (v1.1.0)")
+                .setMessage(sb.toString())
+                .setPositiveButton("Cerrar", null)
+                .show();
+    }
+
     private void showCeshiHelperDialog() {
         String msg = "Algunas cámaras V380 Pro traen RTSP/ONVIF desactivado de fábrica y cifran el puerto 8800.\n\n" +
                 "Si tu cámara tiene ranura microSD y firmware compatible, podés habilitar RTSP estándar:\n\n" +
                 "1. Tocá 'Exportar ceshi.ini' abajo.\n" +
-                "2. Copiá el archivo 'ceshi.ini' a la raíz de la tarjeta microSD.\n" +
-                "3. Apagá la cámara, insertá la microSD y encendela 3 minutos.\n" +
-                "4. Apagala, borrá 'ceshi.ini' de la microSD y encendela.\n" +
-                "5. Agregala en CamLibre en modo RTSP (ej. rtsp://IP_CAMARA:554/live/ch00_0).\n\n" +
-                "Nota: los firmwares más recientes pueden ignorar ceshi.ini; CamLibre no elude cifrados del fabricante.";
+                "2. Copiá 'ceshi.ini' a la raíz de la microSD.\n" +
+                "3. Encendé la cámara con la microSD 3 minutos.\n" +
+                "4. Borrá 'ceshi.ini' y reiniciá la cámara.\n" +
+                "5. Usá '+ Agregar' en modo ONVIF o RTSP.";
 
         new AlertDialog.Builder(this)
                 .setTitle("Habilitar RTSP en V380 Pro")
