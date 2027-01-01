@@ -2,6 +2,23 @@
 
 All notable changes to CamLibre are documented in this file.
 
+## [1.3.0] - 2027-01-01 (Release Candidate — Mission 03)
+
+### Multi-Camera Command Center & Engine
+- Added modular **Multi-Camera Engine** (`com.camlibre.app.multicam.*`): `MultiCameraManager`, `MultiCameraTileState`, `MonitoringLayout` (`1, 2, 4, 6, 9, 16` responsive portrait/landscape grids), `MonitoringGroupRepository` (persistent non-destructive monitoring scenes with favorites, camera reordering, and automatic deleted-camera pruning), `DecoderPool` (recording-safe priority eviction + 3-failure loop guard), `SurfaceRegistry` (generational callback guard), `StreamPriorityManager` (6-tier deterministic ranking), `AdaptiveQualityController` (real sub-stream policy with 10s hysteresis and recording freeze), `StreamScheduler` (180ms staggered starts, ±20% jittered exponential backoff, zero auto-retry on auth/TLS/firmware failures), `ConnectionHealthMonitor`, and `MultiCameraAudioManager` (all muted by default, exclusive single-camera selective audio with native `AudioFocus`).
+- Upgraded main navigation (`CamLibreComponents.BottomNavBar` + `MainActivity`) to **4 tabs**: **Cameras**, **Monitoring** (`MonitoringSectionController` with new `ic_cl_monitor.xml` vector icon), **Recordings**, and **Settings**, automatically pausing multi-camera streams when switching tabs or backgrounding (`onStop`).
+- Added **Focus Mode** handoff from Command Center to `StreamActivity` (`EXTRA_GROUP_CAMERA_IDS` + accessible 48dp `◀`/`▶` group camera switchers that cleanly tear down the previous session before opening the next, including MJPEG ↔ H.264/RTSP switching).
+
+### Smart Resource Manager 1.0 & Thermal Protection
+- Added `com.camlibre.app.resources.*`: `DeviceCapabilityProfiler` (dynamic multi-factor classification `LIMITED`/`STANDARD`/`ADVANCED`/`HIGH_PERFORMANCE` with conservative hardware `MediaCodec` instance discount), `ResourceBudgetManager` (5 operating profiles `AUTO`/`MAX_SAVINGS`/`BALANCED`/`HIGH_PERFORMANCE`/`CUSTOM` with hard device safety clamping), and `ThermalProtectionManager` (5-level progressive throttling with 15s cooldown recovery).
+- Added **Performance & Smart Resources** settings section and **Hardware Validation Kit 2.0** one-tap sanitized export in `SettingsSectionController`, with 100% EN + ES-AR localization parity.
+
+### Android Runtime Gate, Device Lab, QA & CI
+- Executed Phase B Android Runtime Validation Gate (honestly classified `ANDROID_RUNTIME_BLOCKED` on KVM-less cloud VM) and delivered zero-cost local ADB validation script (`scripts/android-runtime-validate.sh`) + `docs/HARDWARE-VALIDATION.md` Kit 2.0.
+- Expanded automated QA from 50 to **66 suites** (`22 M00 + 16 M01 + 12 M02 + 16 M03`) including simultaneous multi-protocol loopback Device Lab (RTSP H.264/H.265 + V380 + MJPEG + ONVIF + 401 error isolation), 1–16 slot scaling, stress cycling (`0` thread leaks), and JVM/loopback benchmarks.
+- Updated `.github/workflows/ci.yml` with branch `concurrency` cancellation and `v1.3.0` artifacts (`281,840 bytes`, `< 276 KiB`, `0` external dependencies, original signing certificate preserved).
+- Added full Mission 03 architecture, UX, profiling, benchmark, testing, audit, security, and performance documentation (19 documents).
+
 ## [1.2.0] - 2027-01-01 (Release Candidate — Mission 02)
 
 ### Brand Identity & CamLibre Design System 1.0
