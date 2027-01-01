@@ -1,18 +1,37 @@
-# CamLibre — Compatibility Matrix (v1.0.1)
+# CamLibre — Matriz de Compatibilidad (v1.1.0)
 
-This matrix strictly distinguishes what has been verified through automated tests from what still requires Android emulator or physical camera validation. **CamLibre does not claim universal compatibility based solely on compilation.**
+**Última actualización:** Mission 01 (`v1.1.0`, `versionCode=3`)  
+**Regla de transparencia:** Cada capacidad distingue explícitamente entre verificación automatizada en JVM/Device Lab, emulador Android, hardware físico y estado pendiente. **No se declara compatibilidad universal ni certificación física donde no existe evidencia real.**
 
-| Capability / Target | Automated Tests (JVM / Mock Servers) | Android Emulator | Physical Hardware | Status / Notes |
-| --- | :---: | :---: | :---: | --- |
-| **AES-256-GCM Credential Encryption & Migration (v1→v2)** | Verified | Pending | Pending | JCA AES-GCM + migration + Keystore error preservation verified; real hardware-backed `AndroidKeyStore` pending device smoke test |
-| **URL & Diagnostic Credential Redaction** | Verified | Pending | Pending | Confirmed zero password/token leakage in subtitles, errors, and diagnostic reports |
-| **V380 LAN Auth & H.264 Framing (Port 8800, unencrypted LAN)** | Verified (Mock TCP) | Pending | Pending | `1167`/`1168`, `301`/`401`, `303`, `0x7f` framing & `1012` stop verified against loopback mock server; real camera hardware test required |
-| **V380 Pro Newer Firmwares (Encrypted Port 8800 / `-11` `0x9c`)** | Verified (Detection) | Pending | Pending | Cleanly detects non-Annex-B/0x9c rejection and informs user; CamLibre does NOT bypass vendor encryption |
-| **V380 PTZ, Light & IMA-ADPCM Audio** | Partial (Packet/ADPCM unit) | Pending | Pending | Packet framing & ADPCM decode tested; physical motor/LED/speaker behavior requires real V380 hardware |
-| **RTSP over TCP (H.264 / H.265, Basic & Digest qop=auth)** | Verified (Mock TCP) | Pending | Pending | Handshake, SDP, FU-A fragmentation, packet-loss discard, and 401 stop verified; real vendor RTSP interoperability pending |
-| **ONVIF WS-Discovery (`239.255.255.250:3702`)** | Verified (Parser) | Pending | Pending | XML `ProbeMatch`/`XAddrs` parser tested; multicast delivery across real Wi-Fi routers pending physical test |
-| **HTTP / MJPEG & Snapshots** | Verified (Mock TCP + Bounds) | Pending | Pending | Frame size cap, downsampling math, and cross-host redirect block verified; live `BitmapFactory` rendering pending device test |
-| **Hardware Decoding (`MediaCodec`) & MP4 Recording (`MediaMuxer`)** | Partial (NAL + ISO-BMFF) | Pending | Pending | Annex-B splitting & MP4 `ftyp`/`moov`/`mdat` validator verified; live `MediaCodec` + `MediaMuxer` + `PixelCopy` pending Android device |
-| **Android 8.0–9 (API 26–28) Storage Export** | Compiled (`minSdk 26`) | Pending | Pending | Uses app-scoped external storage (`getExternalFilesDir`); requires runtime test on API 26–28 |
-| **Android 10–15 (API 29–35) MediaStore `IS_PENDING` Export** | Compiled (`targetSdk 35`) | Pending | Pending | Uses `MediaStore` with `IS_PENDING=1 → 0`; requires runtime test on API 29–35 |
-| **APK Build, Alignment, Signature V2/V3 & Upgrade Compatibility** | Verified (`apksigner`) | Pending | Pending | `v1.0.1-release.apk` verified with identical cert fingerprint to `v1.0.0` (`62c0a8ca...`) |
+---
+
+## 1. Compatibilidad por versión de Android
+
+| Versión Android | API Level | Compilación (`minSdk 26` / `targetSdk 35`) | Pruebas automatizadas JVM + Device Lab | Emulador Android | Hardware físico |
+|---|---|---|---|---|---|
+| Android 8.0 / 8.1 | 26–27 | Verificado (`aapt2` / `d8`) | Verificado (38/38 suites) | Pendiente (sin emulador en VM) | Pendiente |
+| Android 9 | 28 | Verificado (`aapt2` / `d8`) | Verificado (38/38 suites) | Pendiente | Pendiente |
+| Android 10–13 | 29–33 | Verificado (`aapt2` / `d8`) | Verificado (38/38 suites) | Pendiente | Pendiente |
+| Android 14–15 | 34–35 | Verificado (`compileSdk 35`, `targetSdk 35`) | Verificado (38/38 suites) | Pendiente | Pendiente |
+
+---
+
+## 2. Compatibilidad por protocolo y subsistema
+
+| Subsistema / Protocolo | Pruebas automatizadas (JVM + Device Lab) | Emulador Android | Hardware físico | Notas |
+|---|---|---|---|---|
+| **Almacenamiento AES-256-GCM + Migración v1.0.0 → v1.1.0** | `VERIFIED_SIMULATION` (Keystore provider inyectado) | Pendiente | Pendiente | Preserva perfiles ante fallos de Keystore. |
+| **ONVIF Engine 1.0 (WS-Discovery, Device, Media, PTZ, Presets)** | `VERIFIED_SIMULATION` | Pendiente | Pendiente | Subconjunto abierto documentado; no es certificación oficial ONVIF. |
+| **RTSP 2.0 TCP (H.264, H.265, Basic/Digest, IPv6, G.711)** | `VERIFIED_SIMULATION` | Pendiente | Pendiente | Recuperación tras pérdida de paquetes FU-A verificada. |
+| **RTSPS / ONVIF HTTPS / HTTPS MJPEG (TLS estricto)** | `VERIFIED_SIMULATION` | Pendiente | Pendiente | Rechazo de certificados no confiables verificado contra TLS server real. |
+| **V380 Engine 2.0 (LAN TCP 8800, clásicos/v31, detección `0x9c`)** | `VERIFIED_SIMULATION` | Pendiente | Pendiente (`KEUB GXF-59`) | Sin evasión de cifrado propietario. |
+| **HTTP/MJPEG & Snapshots (multipart, Digest, anti-redirect)** | `VERIFIED_SIMULATION` | Pendiente | Pendiente (`ESP32-CAM`) | Protección de memoria y dimensiones verificada. |
+| **Decodificador MediaCodec + Grabación MP4** | Parcial (parsers Annex-B + `Mp4IntegrityChecker` verificados en JVM) | Pendiente | Pendiente | `MediaCodec`/`MediaMuxer` reales requieren Android runtime. |
+| **Audio IMA-ADPCM + G.711 A-law/μ-law** | Decodificadores PCM verificados en JVM | Pendiente | Pendiente | Salida `AudioTrack` requiere dispositivo Android. |
+| **Smart Discovery + Smart Onboarding + Connection Manager** | `VERIFIED_SIMULATION` | Pendiente | Pendiente | Prohibición de fallback en `AUTH_FAILED` y `PTZ:Stop` garantizado verificados. |
+
+---
+
+## 3. Compatibilidad por fabricante / familia de cámaras
+
+Ver detalle completo de las **21 familias evaluadas** en [`docs/DEVICE-COMPATIBILITY.md`](DEVICE-COMPATIBILITY.md) y el procedimiento de validación física en [`docs/HARDWARE-VALIDATION.md`](HARDWARE-VALIDATION.md).

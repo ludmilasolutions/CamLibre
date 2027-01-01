@@ -1,5 +1,10 @@
 package com.camlibre.app.protocol;
 
+import com.camlibre.app.engine.CameraCapabilities;
+import com.camlibre.app.engine.CameraError;
+import com.camlibre.app.engine.CameraProtocol;
+import com.camlibre.app.engine.ProbeResult;
+import com.camlibre.app.engine.StreamDescriptor;
 import com.camlibre.app.security.UrlSanitizer;
 
 import java.io.BufferedInputStream;
@@ -10,6 +15,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -22,15 +28,21 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+
 /**
- * Pure-Java universal RTSP over TCP (interleaved) client.
+ * Pure-Java universal RTSP / RTSPS over TCP (interleaved) Engine 2.0.
  *
- * Hardened in v1.0.1:
+ * Preserves ALL Mission 00 hardening plus Mission 01 enhancements:
+ * - RTSP/TCP and RTSPS/TLS with strict certificate + hostname verification.
+ * - IPv4, IPv6 ([::1]), and local hostname support.
  * - Basic and Digest (MD5, RFC 2069 + RFC 2617 qop=auth) authentication.
- * - Stops immediately on permanent 401/403/404 errors (no infinite auth lockouts).
- * - Strict caps on line lengths, headers, SDP size, RTP packet size, and FU frame buffers.
+ * - Multi-track SDP parsing: H.264/H.265 video + optional G.711 A-law/u-law audio (channels 2-3).
  * - RTP sequence number continuity check for H.264 FU-A and H.265 FU fragmentation.
- * - Duplicate-worker prevention and credential sanitization on all error/status paths.
+ * - Synchronous bounded probeRtsp() for Smart Onboarding.
  */
 public class RtspClient {
 
@@ -39,6 +51,7 @@ public class RtspClient {
         void onReconnecting(int attempt);
         void onCodecDetected(boolean isHevc, List<byte[]> initialParamSets);
         void onVideoNal(byte[] annexBData, boolean isKeyFrame, boolean isHevc);
+        default void onAudioFrame(byte[] payload, boolean isMuLaw) {}
         void onError(String message, boolean permanent);
     }
 
@@ -99,6 +112,100 @@ public class RtspClient {
         }
     }
 
+    /**
+     * Synchronous bounded RTSP/RTSPS probe (OPTIONS + DESCRIBE) for Smart Onboarding.
+     */
+    public ProbeResult probe(int timeoutMs) {
+        boolean tls = rtspUrl.toLowerCase(Locale.US).startsWith("rtsps://");
+        CameraProtocol proto = tls ? CameraProtocol.RTSPS : CameraProtocol.RTSP;
+        try {
+            URI uri = new URI(rtspUrl.trim());
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) {
+                return ProbeResult.fail(proto, CameraError.of(CameraError.Code.NOT_FOUND, "URL RTSP sin host válido"));
+            }
+            int port = uri.getPort() > 0 ? uri.getPort() : (tls ? 322 : 554);
+            String cleanUrl = buildCleanRtspUrl(uri, tls, host, port);
+
+            cseq = 1;
+            sessionId = null;
+            authRealm = null;
+            authNonce = null;
+            authQop = null;
+            authOpaque = null;
+            nonceCount = 0;
+            useBasicAuth = false;
+
+            try (Socket sock = openSocket(host, port, tls, timeoutMs)) {
+                OutputStream out = sock.getOutputStream();
+                BufferedInputStream in = new BufferedInputStream(sock.getInputStream(), 32768);
+
+                sendRequest(out, "OPTIONS", cleanUrl, null);
+                RtspResponse opt = readRtspResponse(in);
+                if (opt.statusCode == 401) {
+                    parseWwwAuthenticate(opt.headers.get("www-authenticate"));
+                }
+
+                Map<String, String> descExtra = new HashMap<>();
+                descExtra.put("Accept", "application/sdp");
+                sendRequest(out, "DESCRIBE", cleanUrl, descExtra);
+                RtspResponse desc = readRtspResponse(in);
+                if (desc.statusCode == 401) {
+                    if (username.isEmpty() && password.isEmpty()) {
+                        return ProbeResult.fail(proto, CameraError.of(CameraError.Code.AUTH_FAILED, "Requiere usuario y contraseña (401)"));
+                    }
+                    parseWwwAuthenticate(desc.headers.get("www-authenticate"));
+                    sendRequest(out, "DESCRIBE", cleanUrl, descExtra);
+                    desc = readRtspResponse(in);
+                }
+                if (desc.statusCode == 401 || desc.statusCode == 403) {
+                    return ProbeResult.fail(proto, CameraError.of(CameraError.Code.AUTH_FAILED, "RTSP " + desc.statusCode));
+                }
+                if (desc.statusCode == 404) {
+                    return ProbeResult.fail(proto, CameraError.of(CameraError.Code.RTSP_DISABLED, "Ruta RTSP no encontrada (404)"));
+                }
+                if (desc.statusCode != 200) {
+                    return ProbeResult.fail(proto, CameraError.of(CameraError.Code.RTSP_DISABLED, "DESCRIBE código " + desc.statusCode));
+                }
+
+                String base = desc.headers.get("content-base");
+                SdpSession sdp = parseSdpSession(desc.body, (base != null && (base.startsWith("rtsp://") || base.startsWith("rtsps://"))) ? base : cleanUrl);
+                if (sdp == null || sdp.videoTrack == null) {
+                    return ProbeResult.fail(proto, CameraError.of(CameraError.Code.STREAM_INCOMPATIBLE, "SDP sin pista de video H.264/H.265"));
+                }
+
+                boolean hasG711 = sdp.audioTrack != null && (sdp.audioTrack.isALaw || sdp.audioTrack.isMuLaw);
+                CameraCapabilities caps = CameraCapabilities.builder()
+                        .video(true)
+                        .audio(hasG711)
+                        .snapshots(true)
+                        .recording(true)
+                        .authentication(true)
+                        .secureTransport(tls)
+                        .build();
+
+                StreamDescriptor sd = new StreamDescriptor(
+                        "rtsp-main", "Stream RTSP", cleanUrl, "",
+                        sdp.videoTrack.isHevc ? "H265" : "H264",
+                        hasG711 ? (sdp.audioTrack.isMuLaw ? "PCMU" : "PCMA") : "",
+                        0, 0, 0, 0, true, tls ? "RTSPS/TLS" : "RTSP/TCP"
+                );
+                return ProbeResult.ok(proto)
+                        .resolvedEndpoint(cleanUrl)
+                        .capabilities(caps)
+                        .addStream(sd)
+                        .streamVerified(true)
+                        .build();
+            }
+        } catch (SSLException ssle) {
+            return ProbeResult.fail(proto, CameraError.of(CameraError.Code.CERTIFICATE_ERROR, sanitize(ssle.getMessage())));
+        } catch (SocketTimeoutException ste) {
+            return ProbeResult.fail(proto, CameraError.of(CameraError.Code.TIMEOUT, "Timeout RTSP"));
+        } catch (Exception e) {
+            return ProbeResult.fail(proto, CameraError.of(CameraError.Code.OFFLINE, sanitize(e.getMessage())));
+        }
+    }
+
     private static class PermanentRtspException extends IOException {
         PermanentRtspException(String message) { super(message); }
     }
@@ -115,6 +222,10 @@ public class RtspClient {
             } catch (PermanentRtspException pe) {
                 if (!running.get()) break;
                 listener.onError(sanitize("RTSP: " + pe.getMessage()), true);
+                break;
+            } catch (SSLException ssle) {
+                if (!running.get()) break;
+                listener.onError(sanitize("RTSPS error de certificado TLS: " + ssle.getMessage()), true);
                 break;
             } catch (Exception e) {
                 if (!running.get()) break;
@@ -133,6 +244,43 @@ public class RtspClient {
         running.set(false);
     }
 
+    private Socket openSocket(String host, int port, boolean tls, int timeoutMs) throws IOException {
+        String rawHost = stripIpv6Brackets(host);
+        if (tls) {
+            SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+            SSLSocket ssl = (SSLSocket) factory.createSocket();
+            ssl.connect(new InetSocketAddress(rawHost, port), timeoutMs);
+            ssl.setTcpNoDelay(true);
+            ssl.setSoTimeout(timeoutMs);
+            SSLParameters params = ssl.getSSLParameters();
+            params.setEndpointIdentificationAlgorithm("HTTPS");
+            ssl.setSSLParameters(params);
+            ssl.startHandshake();
+            return ssl;
+        } else {
+            Socket sock = new Socket();
+            sock.connect(new InetSocketAddress(rawHost, port), timeoutMs);
+            sock.setTcpNoDelay(true);
+            sock.setSoTimeout(Math.max(timeoutMs, 10000));
+            return sock;
+        }
+    }
+
+    private static String stripIpv6Brackets(String host) {
+        if (host != null && host.startsWith("[") && host.endsWith("]")) {
+            return host.substring(1, host.length() - 1);
+        }
+        return host;
+    }
+
+    private static String buildCleanRtspUrl(URI uri, boolean tls, String host, int port) {
+        String scheme = tls ? "rtsps" : "rtsp";
+        String formattedHost = (host.contains(":") && !host.startsWith("[")) ? ("[" + host + "]") : host;
+        return scheme + "://" + formattedHost + ":" + port
+                + (uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath())
+                + (uri.getRawQuery() != null ? "?" + uri.getRawQuery() : "");
+    }
+
     private void connectAndStream() throws Exception {
         URI uri;
         try {
@@ -140,18 +288,17 @@ public class RtspClient {
         } catch (Exception e) {
             throw new PermanentRtspException("URL RTSP inválida");
         }
+        boolean tls = "rtsps".equalsIgnoreCase(uri.getScheme());
         String host = uri.getHost();
         if (host == null || host.isEmpty()) {
             throw new PermanentRtspException("URL RTSP sin host válido");
         }
-        int port = uri.getPort() > 0 ? uri.getPort() : 554;
+        int port = uri.getPort() > 0 ? uri.getPort() : (tls ? 322 : 554);
         if (port < 1 || port > 65535) {
             throw new PermanentRtspException("Puerto RTSP fuera de rango");
         }
 
-        String cleanUrl = "rtsp://" + host + ":" + port
-                + (uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath())
-                + (uri.getRawQuery() != null ? "?" + uri.getRawQuery() : "");
+        String cleanUrl = buildCleanRtspUrl(uri, tls, host, port);
 
         cseq = 1;
         sessionId = null;
@@ -163,13 +310,9 @@ public class RtspClient {
         nonceCount = 0;
         useBasicAuth = false;
 
-        listener.onStatus("Conectando RTSP a " + host + ":" + port + "...");
-        try (Socket sock = new Socket()) {
+        listener.onStatus("Conectando " + (tls ? "RTSPS (TLS)" : "RTSP") + " a " + host + ":" + port + "...");
+        try (Socket sock = openSocket(host, port, tls, 6000)) {
             activeSocket = sock;
-            sock.connect(new InetSocketAddress(host, port), 6000);
-            sock.setTcpNoDelay(true);
-            sock.setSoTimeout(10000);
-
             OutputStream out = sock.getOutputStream();
             BufferedInputStream in = new BufferedInputStream(sock.getInputStream(), 65536);
 
@@ -210,14 +353,16 @@ public class RtspClient {
             }
 
             String contentBase = desc.headers.get("content-base");
-            String baseForTrack = (contentBase != null && contentBase.startsWith("rtsp://")) ? contentBase : cleanUrl;
-            SdpVideoTrack track = parseSdpVideoTrack(desc.body, baseForTrack);
-            if (track == null) {
+            String baseForTrack = (contentBase != null && (contentBase.startsWith("rtsp://") || contentBase.startsWith("rtsps://")))
+                    ? contentBase : cleanUrl;
+            SdpSession sdp = parseSdpSession(desc.body, baseForTrack);
+            if (sdp == null || sdp.videoTrack == null) {
                 throw new PermanentRtspException("No se encontró pista de video H.264/H.265 compatible en el SDP");
             }
+            SdpVideoTrack track = sdp.videoTrack;
             listener.onCodecDetected(track.isHevc, track.paramSets);
 
-            // 3. SETUP (TCP interleaved)
+            // 3. SETUP video track (TCP interleaved 0-1)
             Map<String, String> setupExtra = new HashMap<>();
             setupExtra.put("Transport", "RTP/AVP/TCP;unicast;interleaved=0-1");
             sendRequest(out, "SETUP", track.controlUrl, setupExtra);
@@ -229,6 +374,24 @@ public class RtspClient {
                 throw new IOException("SETUP falló (código " + setup.statusCode + ")");
             }
             parseSessionHeader(setup.headers.get("session"));
+
+            // Optional 3b. SETUP G.711 audio track (TCP interleaved 2-3)
+            boolean audioActive = false;
+            boolean audioMuLaw = false;
+            if (sdp.audioTrack != null && (sdp.audioTrack.isALaw || sdp.audioTrack.isMuLaw)) {
+                try {
+                    Map<String, String> audioSetup = new HashMap<>();
+                    audioSetup.put("Transport", "RTP/AVP/TCP;unicast;interleaved=2-3");
+                    sendRequest(out, "SETUP", sdp.audioTrack.controlUrl, audioSetup);
+                    RtspResponse aResp = readRtspResponse(in);
+                    if (aResp.statusCode == 200) {
+                        audioActive = true;
+                        audioMuLaw = sdp.audioTrack.isMuLaw;
+                    }
+                } catch (Exception ignored) {
+                    audioActive = false;
+                }
+            }
 
             // 4. PLAY
             Map<String, String> playExtra = new HashMap<>();
@@ -242,14 +405,13 @@ public class RtspClient {
                 throw new IOException("PLAY falló (código " + play.statusCode + ")");
             }
 
-            listener.onStatus("Conectado en vivo • RTSP (" + (track.isHevc ? "H.265" : "H.264") + ")");
+            listener.onStatus("Conectado en vivo • " + (tls ? "RTSPS" : "RTSP") + " (" + (track.isHevc ? "H.265" : "H.264") + ")");
 
-            // Emit SDP parameter sets immediately
             for (byte[] ps : track.paramSets) {
                 listener.onVideoNal(wrapStartCode(ps), true, track.isHevc);
             }
 
-            // 5. Interleaved RTP framing loop with sequence-checked depacketizer
+            // 5. Interleaved RTP framing loop
             RtpDepacketizer depacketizer = new RtpDepacketizer(track.isHevc, listener);
             long keepAliveIntervalMs = Math.max(10000L, (sessionTimeoutSec * 1000L) / 2L);
             long lastKeepAlive = System.currentTimeMillis();
@@ -280,9 +442,13 @@ public class RtspClient {
 
                     if (channel == 0) {
                         depacketizer.feedRtpPacket(pkt, pktLen);
+                    } else if (channel == 2 && audioActive && pktLen > 12) {
+                        byte[] audioPayload = extractRtpPayload(pkt, pktLen);
+                        if (audioPayload != null && audioPayload.length > 0) {
+                            listener.onAudioFrame(audioPayload, audioMuLaw);
+                        }
                     }
                 } else if (b == 'R') {
-                    // Asynchronous keepalive RTSP response: read & check for 454 Session Not Found
                     RtspResponse asyncResp = readRtspResponseWithFirstByte(in, b);
                     if (asyncResp.statusCode == 454) {
                         throw new IOException("Sesión RTSP expiró (454); reconectando");
@@ -298,10 +464,28 @@ public class RtspClient {
         }
     }
 
-    /**
-     * Stateful RFC 6184 (H.264) & RFC 7798 (H.265) RTP depacketizer with
-     * sequence-number continuity verification and bounded FU reassembly buffers.
-     */
+    private static byte[] extractRtpPayload(byte[] pkt, int pktLen) {
+        if (pktLen <= 12) return null;
+        int csrcCount = pkt[0] & 0x0F;
+        boolean hasExt = (pkt[0] & 0x10) != 0;
+        boolean hasPad = (pkt[0] & 0x20) != 0;
+        int offset = 12 + csrcCount * 4;
+        if (hasExt && offset + 4 <= pktLen) {
+            int extWords = ((pkt[offset + 2] & 0xFF) << 8) | (pkt[offset + 3] & 0xFF);
+            offset += 4 + extWords * 4;
+        }
+        int end = pktLen;
+        if (hasPad && end > offset) {
+            int padLen = pkt[end - 1] & 0xFF;
+            if (padLen == 0 || end - padLen < offset) return null;
+            end -= padLen;
+        }
+        if (offset >= end) return null;
+        byte[] out = new byte[end - offset];
+        System.arraycopy(pkt, offset, out, 0, out.length);
+        return out;
+    }
+
     public static class RtpDepacketizer {
         private final boolean isHevc;
         private final Listener listener;
@@ -372,7 +556,7 @@ public class RtspClient {
                 System.arraycopy(START_CODE, 0, out, 0, 4);
                 System.arraycopy(pkt, off, out, 4, len);
                 listener.onVideoNal(out, nalType == 5 || nalType == 7 || nalType == 8, false);
-            } else if (nalType == 24) { // STAP-A
+            } else if (nalType == 24) {
                 fuActive = false;
                 fuBuffer.reset();
                 int pos = off + 1;
@@ -388,7 +572,7 @@ public class RtspClient {
                     listener.onVideoNal(out, subType == 5 || subType == 7 || subType == 8, false);
                     pos += naluSize;
                 }
-            } else if (nalType == 28 && len > 2) { // FU-A
+            } else if (nalType == 28 && len > 2) {
                 int fuHeader = pkt[off + 1] & 0xFF;
                 boolean start = (fuHeader & 0x80) != 0;
                 boolean end = (fuHeader & 0x40) != 0;
@@ -431,7 +615,7 @@ public class RtspClient {
                 System.arraycopy(START_CODE, 0, out, 0, 4);
                 System.arraycopy(pkt, off, out, 4, len);
                 listener.onVideoNal(out, nalType == 19 || nalType == 20 || (nalType >= 32 && nalType <= 34), true);
-            } else if (nalType == 48) { // AP
+            } else if (nalType == 48) {
                 fuActive = false;
                 fuBuffer.reset();
                 int pos = off + 2;
@@ -447,7 +631,7 @@ public class RtspClient {
                     listener.onVideoNal(out, subType == 19 || subType == 20 || (subType >= 32 && subType <= 34), true);
                     pos += naluSize;
                 }
-            } else if (nalType == 49 && len > 3) { // FU
+            } else if (nalType == 49 && len > 3) {
                 int fuHeader = pkt[off + 2] & 0xFF;
                 boolean start = (fuHeader & 0x80) != 0;
                 boolean end = (fuHeader & 0x40) != 0;
@@ -486,7 +670,7 @@ public class RtspClient {
         StringBuilder sb = new StringBuilder();
         sb.append(method).append(' ').append(url).append(" RTSP/1.0\r\n");
         sb.append("CSeq: ").append(cseq++).append("\r\n");
-        sb.append("User-Agent: CamLibre/1.0.1\r\n");
+        sb.append("User-Agent: CamLibre/1.1.0\r\n");
         if (sessionId != null) {
             sb.append("Session: ").append(sessionId).append("\r\n");
         }
@@ -602,43 +786,86 @@ public class RtspClient {
         public List<byte[]> paramSets = new ArrayList<>();
     }
 
+    public static class SdpAudioTrack {
+        public String controlUrl;
+        public boolean isALaw;
+        public boolean isMuLaw;
+    }
+
+    public static class SdpSession {
+        public SdpVideoTrack videoTrack;
+        public SdpAudioTrack audioTrack;
+    }
+
     public static SdpVideoTrack parseSdpVideoTrack(String sdp, String baseUrl) {
+        SdpSession session = parseSdpSession(sdp, baseUrl);
+        return session != null ? session.videoTrack : null;
+    }
+
+    public static SdpSession parseSdpSession(String sdp, String baseUrl) {
         if (sdp == null || sdp.isEmpty()) return null;
         String[] lines = sdp.split("\\r?\\n");
-        boolean inVideo = false;
-        SdpVideoTrack track = null;
-        String control = null;
+        SdpSession session = new SdpSession();
+        String section = "";
+        String videoControl = null;
+        String audioControl = null;
 
         for (String rawLine : lines) {
             String line = rawLine.trim();
             if (line.startsWith("m=")) {
-                inVideo = line.startsWith("m=video ");
-                if (inVideo && track == null) {
-                    track = new SdpVideoTrack();
+                if (line.startsWith("m=video ")) {
+                    section = "video";
+                    if (session.videoTrack == null) session.videoTrack = new SdpVideoTrack();
+                } else if (line.startsWith("m=audio ")) {
+                    section = "audio";
+                    if (session.audioTrack == null) {
+                        session.audioTrack = new SdpAudioTrack();
+                        // Standard static RTP payload types: 0 = PCMU, 8 = PCMA
+                        if (line.contains(" 0")) session.audioTrack.isMuLaw = true;
+                        if (line.contains(" 8")) session.audioTrack.isALaw = true;
+                    }
+                } else {
+                    section = "other";
                 }
-            } else if (inVideo && track != null) {
+            } else if ("video".equals(section) && session.videoTrack != null) {
                 if (line.startsWith("a=rtpmap:")) {
                     String upper = line.toUpperCase(Locale.US);
                     if (upper.contains("H265/") || upper.contains("HEVC/")) {
-                        track.isHevc = true;
+                        session.videoTrack.isHevc = true;
                     }
                 } else if (line.startsWith("a=control:")) {
-                    control = line.substring("a=control:".length()).trim();
+                    videoControl = line.substring("a=control:".length()).trim();
                 } else if (line.startsWith("a=fmtp:")) {
-                    parseFmtpParams(line, track.paramSets);
+                    parseFmtpParams(line, session.videoTrack.paramSets);
+                }
+            } else if ("audio".equals(section) && session.audioTrack != null) {
+                if (line.startsWith("a=rtpmap:")) {
+                    String upper = line.toUpperCase(Locale.US);
+                    if (upper.contains("PCMA/")) session.audioTrack.isALaw = true;
+                    if (upper.contains("PCMU/")) session.audioTrack.isMuLaw = true;
+                } else if (line.startsWith("a=control:")) {
+                    audioControl = line.substring("a=control:".length()).trim();
                 }
             }
         }
-        if (track == null) return null;
 
-        if (control == null || control.equals("*")) {
-            track.controlUrl = baseUrl;
-        } else if (control.startsWith("rtsp://")) {
-            track.controlUrl = control;
-        } else {
-            track.controlUrl = baseUrl.endsWith("/") ? (baseUrl + control) : (baseUrl + "/" + control);
+        if (session.videoTrack != null) {
+            session.videoTrack.controlUrl = resolveControlUrl(videoControl, baseUrl);
         }
-        return track;
+        if (session.audioTrack != null) {
+            session.audioTrack.controlUrl = resolveControlUrl(audioControl, baseUrl);
+        }
+        return session;
+    }
+
+    private static String resolveControlUrl(String control, String baseUrl) {
+        if (control == null || control.isEmpty() || control.equals("*")) {
+            return baseUrl;
+        }
+        if (control.startsWith("rtsp://") || control.startsWith("rtsps://")) {
+            return control;
+        }
+        return baseUrl.endsWith("/") ? (baseUrl + control) : (baseUrl + "/" + control);
     }
 
     private static void parseFmtpParams(String fmtp, List<byte[]> out) {

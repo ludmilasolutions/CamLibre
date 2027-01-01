@@ -255,7 +255,8 @@ public class NetworkScanner {
                     sock.receive(rx);
                     String xml = new String(rx.getData(), 0, rx.getLength(), StandardCharsets.UTF_8);
                     String ip = rx.getAddress().getHostAddress();
-                    DiscoveredCamera cam = parseOnvifProbeMatch(xml, ip);
+                    DiscoveredCamera cam = CameraDiscoveryManager.parseOnvifProbeMatchSafe(xml, ip);
+                    if (cam == null) cam = parseOnvifProbeMatch(xml, ip);
                     emitOrUpgrade(foundMap, cam, callback);
                 } catch (Exception ignored) {
                 }
@@ -268,6 +269,8 @@ public class NetworkScanner {
 
     public static DiscoveredCamera parseOnvifProbeMatch(String xml, String senderIp) {
         if (xml == null || senderIp == null || !UrlSanitizer.isPrivateLanHost(senderIp)) return null;
+        DiscoveredCamera safe = CameraDiscoveryManager.parseOnvifProbeMatchSafe(xml, senderIp);
+        if (safe != null) return safe;
         boolean matches = xml.contains("NetworkVideoTransmitter")
                 || xml.toLowerCase().contains("onvif")
                 || xml.contains("XAddrs");
@@ -335,10 +338,6 @@ public class NetworkScanner {
         }
     }
 
-    /**
-     * Computes valid host IPv4 addresses within the real subnet mask of localIp,
-     * clamped cleanly to maxHosts around the local /24 when prefix < 23.
-     */
     public static List<String> computeSubnetHosts(String localIp, int prefixLength, int maxHosts) {
         List<String> hosts = new ArrayList<>();
         if (!UrlSanitizer.isPrivateLanHost(localIp)) return hosts;
@@ -381,7 +380,8 @@ public class NetworkScanner {
                 + (v & 0xFF);
     }
 
-    private static LanInterface findActivePrivateLan() {
+    public static List<LanInterface> findAllActivePrivateLans() {
+        List<LanInterface> lans = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
             while (ifaces.hasMoreElements()) {
@@ -393,13 +393,18 @@ public class NetworkScanner {
                         String ip = addr.getHostAddress();
                         if (UrlSanitizer.isPrivateLanHost(ip)) {
                             String bcast = ia.getBroadcast() != null ? ia.getBroadcast().getHostAddress() : "255.255.255.255";
-                            return new LanInterface(ip, ia.getNetworkPrefixLength(), bcast);
+                            lans.add(new LanInterface(ip, ia.getNetworkPrefixLength(), bcast));
                         }
                     }
                 }
             }
         } catch (Exception ignored) {}
-        return null;
+        return lans;
+    }
+
+    private static LanInterface findActivePrivateLan() {
+        List<LanInterface> lans = findAllActivePrivateLans();
+        return lans.isEmpty() ? null : lans.get(0);
     }
 
     private static boolean isPortOpen(String ip, int port, int timeoutMs) {

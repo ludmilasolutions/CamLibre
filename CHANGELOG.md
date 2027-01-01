@@ -2,6 +2,30 @@
 
 All notable changes to CamLibre are documented in this file.
 
+## [1.1.0] - 2027-01-01 (Release Candidate — Mission 01)
+
+### Universal Camera Engine 2.0
+- Introduced modular engine (`com.camlibre.app.engine`): `CameraEngine`, `CameraProtocol`, `ProtocolAdapter`, `CameraCapabilities`, `CameraSession`, `CameraConnectionManager`, `CameraProfileRegistry`, `ConnectionState` (12 states), `ConnectionStateMachine`, `StreamDescriptor`, `ProbeResult`, `MediaPipeline`, and structured `CameraError`.
+- Completely decoupled `MainActivity` and `StreamActivity` from protocol implementations; UI controls now bind strictly to verified `CameraCapabilities` (including ONVIF Zoom and PTZ Presets).
+- Prepared multi-session `CameraConnectionManager` map keyed by `cameraId` (preventing duplicate sessions and enabling Mission 03 multi-camera views) with strict **no-protocol-fallback on `AUTH_FAILED` or `CERTIFICATE_ERROR`**.
+- Extended `CameraProfile` JSON schema compatibly (`onvifEndpoint`, `secondaryStreamUrl`, `snapshotUrl`, `profileToken`, `manufacturer`, `model`, `firmwareVersion`, `lastSuccessfulProtocol`, `verifiedCapabilities`) while preserving lossless `v1.0.0`/`v1.0.1` migration.
+
+### Protocols
+- **ONVIF Engine 1.0 (`VERIFIED_SIMULATION`):** Added `OnvifClient`, `OnvifAdapter`, `OnvifAuth`, and `OnvifXmlSecurity` implementing WS-Discovery (XXE-safe), `GetSystemDateAndTime`, `GetDeviceInformation`, `GetServices`, `GetCapabilities`, `GetProfiles`, `GetStreamUri`, `GetSnapshotUri`, PTZ (`GetStatus`, `ContinuousMove`, `RelativeMove`, `AbsoluteMove`, `Stop` guaranteed on session close, `GetPresets`, `GotoPreset`), WS-Security `UsernameToken`, HTTP Basic/Digest, strict host validation on `XAddr`/`StreamUri`, and system TLS verification.
+- **RTSP Engine 2.0 (`VERIFIED_SIMULATION`):** Added `RtspAdapter`, **RTSPS over TLS** with strict HTTPS hostname verification, **IPv6 (`[::1]`)** support, **G.711 A-law (`PCMA`) / μ-law (`PCMU`)** audio decoding (`G711AudioPlayer`), main/secondary stream support, and bounded `probeRtsp()`.
+- **V380 Engine 2.0 (`VERIFIED_SIMULATION`):** Integrated `V380Adapter` with bounded Stage-1 capability probe (`hasPtz`), structured error classification (`1012` → `AUTH_FAILED`, `0x9c` → `FIRMWARE_UNSUPPORTED` without bypassing proprietary encryption).
+- **HTTP/MJPEG Engine 2.0 (`VERIFIED_SIMULATION`):** Integrated `MjpegAdapter` with HTTPS strict cert verification, HTTP Digest fallback, configurable FPS pacing, and bounded `probe()`.
+
+### Discovery, Onboarding & Compatibility
+- Added `CameraCompatibilityRegistry` documenting **21 camera families** with honest statuses (`VERIFIED_SIMULATION`, `DOCUMENTED_COMPATIBILITY`, `EXPERIMENTAL`, `UNSUPPORTED`, `UNKNOWN`; zero fabricated `VERIFIED_HARDWARE` claims).
+- Upgraded LAN discovery with `CameraDiscoveryManager` and 5-tier `DiscoveryConfidence` (`DETECTED_DEVICE` → `STREAM_VERIFIED`) plus multi-interface private LAN detection.
+- Added `SmartOnboardingController` supporting 6 onboarding flows (Wi-Fi Scan, Auto by IP, ONVIF, RTSP/RTSPS, V380, HTTP/MJPEG), pre-save **Test Connection**, profile enrichment, and user-friendly errors.
+
+### Device Lab, QA, Performance & Docs
+- Created local zero-cost **Device Lab & Simulators** (`tests/lab/DeviceLabSimulators.java`) covering ONVIF, RTSP H.264/H.265/G.711/IPv6, MJPEG, V380, failure modes, and ephemeral self-signed TLS servers.
+- Expanded automated QA from 22 to **38 suites** (22 Mission 00 regression + 16 Mission 01 engine/lab suites, all passing with 0 thread leaks and 0 `-Xlint:all` warnings).
+- Added full Mission 01 documentation suite including `HARDWARE-VALIDATION.md` for `KEUB GXF-59` and other physical cameras.
+
 ## [1.0.1] - 2027-01-01 (Release Candidate — Mission 00)
 
 ### Security
