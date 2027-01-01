@@ -1,64 +1,50 @@
-# CamLibre — Hardware Validation Kit 2.0 (Fase T — v1.3.0)
+# CamLibre — Hardware Validation Kit 3.0 (Fase AB — v1.4.0)
 
-Guía práctica y gratuita (USD 0) para validar CamLibre `v1.3.0` directamente en tu teléfono Android (API 26–35) y en tus cámaras físicas autorizadas (incluyendo **KEUB GXF-59**, cámaras ONVIF, RTSP, V380 y HTTP/MJPEG).
+Guía práctica y gratuita (USD 0) para validar CamLibre `v1.4.0` (Motor NVR Local, Grabación Segmentada, Línea de Tiempo, Reproductor Histórico, Almacenamiento y Multi-Camera Command Center) en tu teléfono Android físico y en tus cámaras propias autorizadas (`KEUB GXF-59`, ONVIF, RTSP, V380, MJPEG).
 
-> **Privacidad:** Todas las pruebas son 100% locales en tu red Wi-Fi. La exportación diagnóstica en **Ajustes → Exportar informe de Validación Hardware** excluye contraseñas, tokens, URLs con secretos e imágenes privadas y requiere acción explícita del usuario.
+> **Privacidad y separación de datos:** Usá archivos de prueba separados de tus archivos personales. La exportación diagnóstica en **Ajustes → Exportar reporte de validación física** excluye contraseñas, tokens, imágenes privadas y contenido multimedia de grabaciones.
 
 ---
 
-## 1. Instalación segura, actualización y verificación de firma
-
-### Opción A — Script ADB automatizado (recomendado si tenés PC con USB)
+## 1. Instalación, actualización in-place y verificación de firma
 
 ```bash
 chmod +x scripts/android-runtime-validate.sh
-./scripts/android-runtime-validate.sh build/apk/CamLibre-v1.3.0-release.apk
+./scripts/android-runtime-validate.sh build/apk/CamLibre-v1.4.0-release.apk docs/screenshots/mission-04
 ```
 
-### Opción B — Instalación manual en el teléfono
-
-1. Verificar el SHA-256 del APK antes de instalar:
-   - `CamLibre-v1.3.0-release.apk`: `74c102cb82c81efc77cf68174c1f918b1c40cf0d6d70a19b11ec9d2b49cf77cd`
-2. Verificar certificado de firma preservado (`CN=CamLibre, L=Buenos Aires, C=AR`):
-   - SHA-256 del certificado: `62c0a8caf6e5c7e6c0e4046d7943a31b1ba5d7522bd679bd2638474f19e6afdc`
-3. Si ya tenés instalada `v1.0.0`, `v1.0.1`, `v1.1.0` o `v1.2.0` firmada con esta clave, instalá encima sin desinstalar para verificar actualización in-place y preservación de perfiles cifrados AES-256-GCM.
+- **SHA-256 `CamLibre-v1.4.0-release.apk`:** `671186a5290c00f3bf5bf07b73cf3a9d265faf0ba8b121b5ff48064fc0803c23`
+- **Certificado original preservado (`v1.0.0 → v1.4.0`):** `62c0a8caf6e5c7e6c0e4046d7943a31b1ba5d7522bd679bd2638474f19e6afdc` (`CN=CamLibre, L=Buenos Aires, C=AR`).
 
 ---
 
-## 2. Checklist de validación física (marcar PASS / FAIL / N/A)
+## 2. Checklist de validación física 3.0 (marcar PASS / FAIL / N/A)
 
-### A. Arranque, UI, Migración y Seguridad
-- [ ] Arranque limpio sin crash en Android 8–15; Splash Screen nativo y 4 pestañas visibles (`Cámaras | Monitoreo | Grabaciones | Ajustes`).
-- [ ] Perfiles previos migrados sin pérdida ni exposición de contraseñas.
-- [ ] Modo Oscuro, Modo Claro y Tema del Sistema legibles; idioma Español (AR) e Inglés verificados.
-- [ ] Bloqueo de aplicación (`Ajustes → Bloqueo de aplicación`) + pantalla negra en Recientes (`FLAG_SECURE`).
+### A. Instalación, migración y cámara física `KEUB GXF-59`
+- [ ] Actualización in-place desde `v1.0.0`–`v1.3.0` sin perder perfiles AES-256-GCM ni grupos de monitoreo.
+- [ ] Arranque limpio en Android 8–15, App Lock + `FLAG_SECURE`, tema Oscuro/Claro, ES-AR/EN.
+- [ ] Conexión autorizada a `KEUB GXF-59` (V380 / RTSP vía `ceshi.ini` si aplica) y cámaras ONVIF/RTSP/MJPEG disponibles.
 
-### B. Cámara física KEUB GXF-59 (V380 / RTSP / ONVIF) y otras cámaras autorizadas
-- [ ] **Descubrimiento local autorizado:** Confirmar consentimiento de red Wi-Fi, detectar dispositivo y validar nivel de confianza (sin confundir puerto abierto con cámara confirmada).
-- [ ] **V380 (KEUB GXF-59):** Autenticación con credenciales autorizadas, reproducción de video, cambio HD/SD, audio, PTZ (si aplica) y control de luz. Si responde con firmware cifrado propietario (`0x9C`), confirmar mensaje claro y probar habilitación RTSP oficial (`ceshi.ini` en SD).
-- [ ] **ONVIF (si hay hardware compatible):** `GetDeviceInformation`, `GetProfiles`, `GetStreamUri` (sin adivinar rutas), `GetSnapshotUri`, PTZ `ContinuousMove` + `Stop` garantizado al soltar.
-- [ ] **RTSP / RTSPS:** Reproducción H.264/H.265, autenticación Basic/Digest y rechazo inmediato sin reintento infinito ante contraseña errónea.
-- [ ] **HTTP / MJPEG (ej. ESP32-CAM):** Stream multipart o snapshot JPEG estable sin crecimiento de RAM.
+### B. Motor NVR Local, Grabación y Segmentación (Nuevo en v1.4.0)
+- [ ] **Grabación manual:** iniciar, observar cronómetro `● REC` y bytes escritos, detener y confirmar MP4 reproducible en **Grabaciones → Archivos** y en `PlaybackActivity`.
+- [ ] **Audio en grabación:** confirmar que el audio viene desactivado por defecto; verificar aviso claro si la grabación es solo video o con audio AAC.
+- [ ] **Segmentación automática:** configurar duración de 1 min o 5 min y verificar rotación limpia por keyframe y continuidad en **Grabaciones → Línea de tiempo**.
+- [ ] **Grabación continua y Foreground Service:** activar explícitamente en una cámara, confirmar notificación persistente visible con botón **Detener todo** y verificar que tras detener NO se reinicia sola.
+- [ ] **Programación horaria:** crear programación (incluyendo cruce de medianoche `22:00 → 06:00`), verificar detección de conflictos y documentar cualquier retraso impuesto por Doze/segundo plano de Android.
+- [ ] **Pantalla apagada y pérdida de Wi-Fi:** probar bloqueo de pantalla y corte momentáneo de Wi-Fi; verificar registro de discontinuidad y recuperación.
+- [ ] **Recuperación de archivos:** ejecutar **Grabaciones → Resumen → Analizar y recuperar archivos interrumpidos** y verificar clasificación honesta (`RECOVERABLE` / `PARTIALLY_RECOVERABLE` / `CORRUPT`) sin borrado automático de irrecuperables.
 
-### C. Centro de Comando Multicámara & Smart Resource Manager (Nuevo en v1.3.0)
-- [ ] Abrir **Ajustes → Perfil de capacidades del dispositivo** y anotar clasificación real (`LIMITED`/`STANDARD`/`ADVANCED`/`HIGH_PERFORMANCE`) y decodificadores HW reportados.
-- [ ] Abrir pestaña **Monitoreo** y crear un grupo personalizado (ej. *Casa*); verificar que borrar un grupo **no** borra las cámaras guardadas.
-- [ ] Probar distribuciones `1`, `2`, `4`, `6`, `9` y `16` en orientación vertical y horizontal.
-- [ ] Confirmar que las posiciones excedentes del presupuesto muestran **Limitada por recursos** (nunca `LIVE` falso).
-- [ ] Confirmar **Audio selectivo:** todas las cámaras inician silenciadas; activar audio de Cámara A y luego Cámara B silencia automáticamente Cámara A (nunca se mezclan).
-- [ ] Tocar una cámara para entrar en **Focus Mode** (`StreamActivity`), usar botones `◀` / `▶` para cambiar entre cámaras del grupo sin conexiones duplicadas, y volver conservando la distribución.
-- [ ] Probar perfiles operativos en Ajustes (`Automático`, `Ahorro máximo`, `Equilibrado`, `Alto rendimiento`, `Personalizado`).
-
-### D. Capturas, Grabaciones, Resiliencia y Estabilidad Prolongada
-- [ ] Captura fotográfica y grabación manual MP4 (individual y desde cuadrícula); verificar reproducción del MP4 resultante en la pestaña **Grabaciones** y aviso claro si la grabación es solo video.
-- [ ] Rotación de pantalla, bloqueo/desbloqueo de pantalla, paso a segundo plano (confirmar pausa de streams) y retorno.
-- [ ] Desconexión momentánea de Wi-Fi y reconexión automática controlada.
-- [ ] Prueba prolongada de **15, 30 y 60 minutos** en monitoreo simultáneo: registrar consumo de batería (%), temperatura del teléfono y respuesta de la protección térmica.
+### C. Almacenamiento, Retención, Protección, Exportación y Reproducción
+- [ ] **Presupuesto y pronóstico:** configurar límite (`1 GB` / `5 GB`) en **Grabaciones → Almacenamiento** y verificar estimación basada en bitrate real.
+- [ ] **Retención automática (Opt-in):** confirmar que está OFF por defecto, revisar diálogo de confirmación explícita y comprobar que **nunca** elimina grabaciones protegidas ni archivos fuera de CamLibre.
+- [ ] **Grabaciones protegidas y marcadores:** proteger un segmento (`🔒`), agregar marcador local (`★`), intentar borrar y verificar confirmación reforzada.
+- [ ] **Reproductor histórico (`PlaybackActivity`):** probar Play/Pause, `-10s`/`+10s`, velocidades `0.5x–4x`, salto de segmentos (`⏮`/`⏭`), exportación sin pérdida y compartir vía `CamLibreFileProvider`.
+- [ ] **Estabilidad prolongada (15 min / 30 min / 1 h / 4 h):** medir consumo real de batería (%), temperatura del teléfono y respuesta de protección térmica.
 
 ---
 
-## 3. Exportación de resultados sanitizados
+## 3. Exportación de resultados sanitizados (Kit 3.0)
 
-1. En el teléfono, ir a **Ajustes → Exportar informe de Validación Hardware**.
-2. Revisar el texto en pantalla (verificar que solo contiene modelo, versión Android, versión CamLibre `1.3.0`, capacidades `MediaCodec`, clasificación, perfil operativo y métricas sanitizadas, **sin contraseñas ni tokens**).
-3. Tocar **Copiar informe** o **Compartir informe** para guardar tus resultados localmente y adjuntarlos en la revisión del PR #4.
+1. Ir a **Ajustes → Exportar reporte de validación física**.
+2. Verificar que incluye modelo, Android API, `MediaCodec`, perfil de recursos y bloque **`=== CAMLIBRE LOCAL NVR DIAGNOSTICS (SANITIZADO) ===`** sin contraseñas, tokens ni contenido de grabaciones.
+3. Copiar o compartir el reporte localmente y adjuntarlo a la revisión del PR #5.

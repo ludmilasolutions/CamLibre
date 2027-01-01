@@ -1,47 +1,31 @@
-# CamLibre — Smart Resource Manager 1.0
+# CamLibre — Smart Resource Manager 2.0 (v1.4.0)
 
-## 1. Objetivo
+## 1. Evolución de 1.0 (Mission 03) a 2.0 (Mission 04)
 
-Determinar de forma conservadora y dinámica cuántas cámaras pueden decodificarse simultáneamente en cada dispositivo Android (gama baja, media, avanzada o tablet) sin provocar `OutOfMemoryError`, saturación de `MediaCodec`, ANR ni sobrecalentamiento.
+Smart Resource Manager 2.0 amplía la gestión de recursos multicámara (`DeviceCapabilityProfiler`, `ResourceBudgetManager`, `ThermalProtectionManager`) incorporando presupuestos y prioridades específicas para el **Local NVR Engine 1.0**.
 
-## 2. Componentes (`com.camlibre.app.resources`)
+## 2. Jerarquía de prioridades de 8 niveles (`ResourceBudgetManager.TaskPriority`)
 
-### 2.1 `DeviceCapabilityProfiler`
+| Prioridad | Peso | Tarea |
+|---|---:|---|
+| 1 | `1000` | `SAFE_FINALIZATION` — Finalización atómica segura de grabaciones (integridad de datos primero) |
+| 2 | `900` | `ACTIVE_MANUAL_RECORDING` — Grabaciones manuales iniciadas por el usuario |
+| 3 | `800` | `AUTHORIZED_AUTO_RECORDING` — Grabaciones continuas o programadas autorizadas |
+| 4 | `700` | `SELECTED_LIVE_CAMERA` — Cámara seleccionada en vivo / Focus Mode |
+| 5 | `600` | `SELECTED_HISTORICAL_PLAYBACK` — Reproducción histórica seleccionada |
+| 6 | `400` | `VISIBLE_GRID_CAMERA` — Otras cámaras visibles en la cuadrícula |
+| 7 | `250` | `NON_URGENT_EXPORT` — Exportaciones locales de clips |
+| 8 | `100` | `THUMBNAIL_OR_MAINTENANCE` — Generación de miniaturas y tareas secundarias |
 
-Recolecta métricas reales mediante APIs oficiales de Android (sin permisos invasivos):
-- `ActivityManager.MemoryInfo`: RAM total, RAM disponible, `memoryClass`, bandera `lowMemory`.
-- `Runtime.getRuntime().availableProcessors()`: cantidad de núcleos CPU.
-- `MediaCodecList(REGULAR_CODECS)`: presencia de decodificadores **hardware** (excluyendo `OMX.google.*` y `c2.android.*`) para `video/avc` (H.264) y `video/hevc` (H.265), `getMaxSupportedInstances()` (API 23+) y resolución máxima declarada.
-- `PowerManager`: estado térmico (`getCurrentThermalStatus()` API 29+) y modo ahorro de energía (`isPowerSaveMode()`).
-- `BatteryManager`: nivel de batería y estado de carga.
-- `ConnectivityManager`: red local sin medición (`NET_CAPABILITY_NOT_METERED`).
-- `Configuration`: dimensiones de pantalla (`screenWidthDp × screenHeightDp`).
+## 3. Presupuestos NVR en `ResourceBudget`
 
-**Descuento conservador de decodificadores (`computeConservativeHardwareDecoderCap()`):**
-Nunca se asume que `MediaCodec.getMaxSupportedInstances()` garantice ese número de streams reales simultáneos. CamLibre aplica un factor conservador (~55% de las instancias declaradas, acotado a un máximo absoluto de 12 decodificadores simultáneos antes de validación física) y penaliza inmediatamente ante presión térmica o de memoria.
+Además de `maxActiveStreams`, `maxHardwareDecoders`, `maxConcurrentConnects` y `maxMemoryBudgetMb`, v2.0 calcula dinámicamente:
+- `maxActiveRecordings` y `maxOpenSegments` (acotados bajo estrés térmico/memoria).
+- `maxConcurrentExports` (acotado a `1` para evitar saturación de I/O flash).
+- `maxHistoricalPlaybacks` (`1..4` según decodificadores hardware reales; fallback secuencial en gama baja).
+- `maxDiskWriteMbps` (presupuesto conservador de escritura en almacenamiento interno).
+- **Grabación sin decodificador:** `SegmentWriter` remultiplexa directo a MP4 sin ocupar un decodificador `MediaCodec` cuando la cámara no se está renderizando en pantalla.
 
-### 2.2 Clasificación dinámica (`PerformanceTier`)
+## 4. Perfiles operativos y políticas térmicas/batería
 
-| Categoría | Objetivo orientativo (no garantía) | Criterios combinados (multi-factor) |
-|---|---|---|
-| `LIMITED` | Priorizar 1 stream activo | RAM < 2.2 GB, RAM libre < 450 MB, `lowMemory`, < 4 núcleos o sin H.264 HW. |
-| `STANDARD` | Evaluar 2–4 streams activos | RAM ≥ 3.5 GB, H.264 HW, ≥ 2 decodificadores conservadores. |
-| `ADVANCED` | Evaluar 4–9 streams activos | RAM ≥ 5.5 GB, H.264+H.265 HW, ≥ 4 decodificadores conservadores, ≥ 6 núcleos. |
-| `HIGH_PERFORMANCE` | Evaluar hasta 16 posiciones (límite conservador real acotado por hardware) | RAM ≥ 7.5 GB, `memoryClass` ≥ 256 MB, ≥ 8 núcleos, ≥ 8 decodificadores conservadores. |
-
-En estado térmico `SEVERE` o modo ahorro de energía, la clasificación desciende automáticamente un nivel.
-
-### 2.3 Perfiles operativos (`ResourceBudgetManager.OperatingProfile`)
-
-1. **`AUTO` (Predeterminado):** Ajusta streams activos, decodificadores, concurrencia y uso de sub-streams según la clasificación real y el estado térmico/memoria.
-2. **`MAX_SAVINGS` (Ahorro máximo):** 1 cámara activa máxima, preferencia estricta por sub-streams, refresco de snapshots cada 30 s, MJPEG limitado a 5 fps.
-3. **`BALANCED` (Equilibrado):** Balance entre fluidez y batería; prioriza cámaras visibles y sub-streams reales (máx. 4 en dispositivos estándar/avanzados).
-4. **`HIGH_PERFORMANCE` (Alto rendimiento):** Aprovecha hasta el techo seguro del dispositivo manteniendo intactas las protecciones térmicas y de memoria.
-5. **`CUSTOM` (Personalizado):** Permite elegir máximo de streams (1/2/4/6/9/16), preferencia de sub-streams e intervalo de snapshots, **siempre acotado por el techo crítico del dispositivo** (`hardDeviceCap`) para impedir configuraciones peligrosas.
-
-### 2.4 `ThermalProtectionManager`
-
-Respuesta progresiva en 5 niveles (`NORMAL` → `LIGHT` → `MODERATE` → `SEVERE` → `CRITICAL`):
-- **Escalamiento inmediato** ante aumento térmico, `lowMemory`, batería ≤ 12–20% sin carga o paso a segundo plano.
-- **Recuperación gradual con histéresis (`RECOVERY_COOLDOWN_MS = 15 s`):** desciende un solo nivel por ventana de enfriamiento para evitar oscilaciones.
-- **Nunca** desactiva protecciones térmicas del sistema ni mantiene `WakeLock` indefinidos.
+Preserva los 5 perfiles (`AUTO`, `MAX_SAVINGS`, `BALANCED`, `HIGH_PERFORMANCE`, `CUSTOM` acotado al techo del hardware), clasificación dinámica (`LIMITED`, `STANDARD`, `ADVANCED`, `HIGH_PERFORMANCE`), protección térmica de 5 niveles (`ThermalProtectionManager`, cooldown 15 s) y añade políticas por cámara en `RecordingPolicyEngine`: `CHARGING_ONLY` / `ALLOW_BATTERY`, `minBatteryPercent`, `pauseOnHighThermal` y `wifiOnly`.
