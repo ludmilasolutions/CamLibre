@@ -289,4 +289,44 @@
     <string name="err_guide_rtsp">Enable RTSP or check the stream path in your camera settings.</string>
     <string name="err_guide_onvif">Enable ONVIF and create a local ONVIF user in your camera settings.</string>
     <string name="err_guide_generic">Check local network connectivity or inspect the sanitized diagnostic report.</string>
+
+    <!-- Mission 03: Multi-Camera Command Center & Smart Resource Manager -->
+    <string name="nav_monitoring">Monitoring</string>
+    <string name="monitoring_title">Command Center</string>
+    <string name="monitoring_empty_title">No cameras to monitor</string>
+    <string name="monitoring_empty_body">Add one or more cameras first, then view them simultaneously here with smart resource management.</string>
+    <string name="monitoring_layout_label">Grid layout</string>
+    <string name="monitoring_group_all">All cameras</string>
+    <string name="monitoring_group_new">+ New group</string>
+    <string name="monitoring_group_create_title">Create monitoring group</string>
+    <string name="monitoring_group_name_hint">Group name (e.g. Home, Shop, Outdoor)</string>
+    <string name="monitoring_group_delete_title">Delete group?</string>
+    <string name="monitoring_group_delete_msg">Remove group \"%1$s\"? Your saved cameras will NOT be deleted.</string>
+    <string name="monitoring_group_saved">Monitoring group saved</string>
+    <string name="monitoring_resource_pill">%1$s • %2$d/%3$d active</string>
+    <string name="monitoring_resource_panel_title">Smart Resource Manager</string>
+    <string name="monitoring_resource_limited">Limited by resources</string>
+    <string name="monitoring_tile_preview">Preview</string>
+    <string name="monitoring_tile_focus">Focus fullscreen</string>
+    <string name="monitoring_tile_audio_select">Listen to this camera</string>
+    <string name="monitoring_tile_audio_muted">All muted</string>
+    <string name="monitoring_tile_audio_active">Audio: %1$s</string>
+    <string name="monitoring_thermal_banner">Thermal / resource protection active: %1$s</string>
+    <string name="monitoring_move_earlier">Move earlier in grid</string>
+    <string name="monitoring_move_later">Move later in grid</string>
+    <string name="monitoring_remove_from_group">Remove from group</string>
+    <string name="focus_prev_camera">Previous camera in group</string>
+    <string name="focus_next_camera">Next camera in group</string>
+
+    <string name="settings_section_performance">Performance &amp; Smart Resources</string>
+    <string name="settings_operating_profile">Operating profile</string>
+    <string name="profile_auto">Automatic (Recommended)</string>
+    <string name="profile_max_savings">Maximum savings (1 active)</string>
+    <string name="profile_balanced">Balanced</string>
+    <string name="profile_high_perf">High performance</string>
+    <string name="profile_custom">Custom (clamped safely)</string>
+    <string name="settings_custom_max_streams">Custom max active streams</string>
+    <string name="settings_device_capabilities">Device capability profile</string>
+    <string name="settings_hw_validation_export">Export Hardware Validation report</string>
+    <string name="settings_hw_validation_export_sub">Device model, MediaCodec, tier, thermal &amp; sanitized errors (no passwords)</string>
 </resources>

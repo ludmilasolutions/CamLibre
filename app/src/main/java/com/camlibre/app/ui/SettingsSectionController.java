@@ -180,9 +180,54 @@ public class SettingsSectionController {
                         .setPositiveButton(activity.getString(R.string.action_close), null)
                         .show()));
 
+        // 4.5. Performance & Smart Resource Manager (Fase E3 & R)
+        root.addView(CamLibreComponents.createSettingsSectionHeader(
+                activity, palette, activity.getString(R.string.settings_section_performance)));
+        com.camlibre.app.resources.DeviceCapabilityProfiler.DeviceSnapshot devSnap =
+                com.camlibre.app.resources.DeviceCapabilityProfiler.profileDevice(activity);
+        com.camlibre.app.resources.DeviceCapabilityProfiler.PerformanceTier devTier =
+                com.camlibre.app.resources.DeviceCapabilityProfiler.classify(devSnap);
+        root.addView(CamLibreComponents.createSettingsRow(
+                activity, palette,
+                activity.getString(R.string.settings_operating_profile), null,
+                profileLabel(prefs.getOperatingProfile()),
+                v -> showOperatingProfilePicker()));
+        if (prefs.getOperatingProfile() == com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.CUSTOM) {
+            root.addView(CamLibreComponents.createSettingsRow(
+                    activity, palette,
+                    activity.getString(R.string.settings_custom_max_streams), null,
+                    String.valueOf(prefs.getCustomMaxStreams()),
+                    v -> showCustomStreamsPicker()));
+        }
+        root.addView(CamLibreComponents.createSettingsRow(
+                activity, palette,
+                activity.getString(R.string.settings_device_capabilities),
+                devTier.label + " • RAM " + devSnap.totalRamMb + " MB • " + devSnap.cpuCores + " cores",
+                devTier.name(),
+                v -> new AlertDialog.Builder(activity)
+                        .setTitle(activity.getString(R.string.settings_device_capabilities))
+                        .setMessage(devSnap.toSanitizedSummary(devTier))
+                        .setPositiveButton(activity.getString(R.string.action_close), null)
+                        .show()));
+
         // 5. Diagnostics & Tools
         root.addView(CamLibreComponents.createSettingsSectionHeader(
                 activity, palette, activity.getString(R.string.settings_section_diagnostics)));
+        root.addView(CamLibreComponents.createSettingsRow(
+                activity, palette,
+                activity.getString(R.string.settings_hw_validation_export),
+                activity.getString(R.string.settings_hw_validation_export_sub),
+                null, v -> {
+                    String report = "=== CAMLIBRE HARDWARE VALIDATION REPORT (SANITIZADO) ===\n"
+                            + "Versión CamLibre: " + SessionDiagnostics.APP_VERSION + " (build 5)\n"
+                            + devSnap.toSanitizedSummary(devTier) + "\n"
+                            + "Perfil operativo: " + prefs.getOperatingProfile().name() + "\n"
+                            + "Sesiones activas: " + CameraEngine.getInstance().getConnectionManager().getActiveSessionCount() + "\n"
+                            + "App Lock: " + prefs.isAppLockEnabled() + " | Vistas previas: " + prefs.isPreviewsEnabled() + "\n"
+                            + "Tema: " + prefs.getThemeMode() + " | Animaciones reducidas: " + prefs.isReducedMotion() + "\n"
+                            + "Nota: Informe 100% local, sin contraseñas, tokens ni imágenes privadas.";
+                    CamLibreComponents.showDiagnosticPanel(activity, report);
+                }));
         root.addView(CamLibreComponents.createSettingsRow(
                 activity, palette,
                 activity.getString(R.string.settings_compatibility),
@@ -201,7 +246,7 @@ public class SettingsSectionController {
                     SessionDiagnostics d = new SessionDiagnostics();
                     d.reset("APP_OVERVIEW");
                     d.setConnectionState("App settings summary");
-                    d.logEvent("Theme=" + prefs.getThemeMode() + ", View=" + prefs.getCameraViewMode()
+                    d.logEvent("Theme=" + prefs.getThemeMode() + ", Profile=" + prefs.getOperatingProfile()
                             + ", AppLock=" + prefs.isAppLockEnabled() + ", Previews=" + prefs.isPreviewsEnabled());
                     CamLibreComponents.showDiagnosticPanel(activity, d.buildSanitizedReport(Build.VERSION.SDK_INT));
                 }));
@@ -224,7 +269,7 @@ public class SettingsSectionController {
                 activity.getString(R.string.settings_about_details), null, null,
                 v -> new AlertDialog.Builder(activity)
                         .setTitle(activity.getString(R.string.app_name))
-                        .setMessage(activity.getString(R.string.about_body, SessionDiagnostics.APP_VERSION, 4))
+                        .setMessage(activity.getString(R.string.about_body, SessionDiagnostics.APP_VERSION, 5))
                         .setPositiveButton(activity.getString(R.string.action_close), null)
                         .show()));
 
@@ -319,5 +364,57 @@ public class SettingsSectionController {
         } catch (Exception e) {
             Toast.makeText(activity, e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private String profileLabel(com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile profile) {
+        if (profile == com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.MAX_SAVINGS) {
+            return activity.getString(R.string.profile_max_savings);
+        }
+        if (profile == com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.BALANCED) {
+            return activity.getString(R.string.profile_balanced);
+        }
+        if (profile == com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.HIGH_PERFORMANCE) {
+            return activity.getString(R.string.profile_high_perf);
+        }
+        if (profile == com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.CUSTOM) {
+            return activity.getString(R.string.profile_custom);
+        }
+        return activity.getString(R.string.profile_auto);
+    }
+
+    private void showOperatingProfilePicker() {
+        com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile[] profiles = {
+                com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.AUTO,
+                com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.MAX_SAVINGS,
+                com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.BALANCED,
+                com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.HIGH_PERFORMANCE,
+                com.camlibre.app.resources.ResourceBudgetManager.OperatingProfile.CUSTOM
+        };
+        String[] labels = new String[profiles.length];
+        for (int i = 0; i < profiles.length; i++) {
+            labels[i] = profileLabel(profiles[i]);
+        }
+        new AlertDialog.Builder(activity)
+                .setTitle(activity.getString(R.string.settings_operating_profile))
+                .setItems(labels, (d, which) -> {
+                    prefs.setOperatingProfile(profiles[which]);
+                    if (host != null) host.onThemeOrLayoutChanged(false);
+                })
+                .show();
+    }
+
+    private void showCustomStreamsPicker() {
+        int[] options = {1, 2, 4, 6, 9, 16};
+        String[] labels = new String[options.length];
+        for (int i = 0; i < options.length; i++) {
+            labels[i] = String.valueOf(options[i]);
+        }
+        new AlertDialog.Builder(activity)
+                .setTitle(activity.getString(R.string.settings_custom_max_streams))
+                .setItems(labels, (d, which) -> {
+                    prefs.setCustomMaxStreams(options[which]);
+                    if (host != null) host.onThemeOrLayoutChanged(false);
+                })
+                .show();
     }
 }
