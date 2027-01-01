@@ -182,6 +182,7 @@ public class CameraSession {
     public ConnectionState getState() { return stateMachine.getState(); }
     public SessionDiagnostics getDiagnostics() { return diagnostics; }
     public boolean isClosed() { return closed.get(); }
+    public void setEncodedFrameTap(MediaPipeline.EncodedFrameTap tap) { mediaPipeline.setEncodedFrameTap(tap); }
 
     public boolean sendPtz(ProtocolAdapter.PtzCommand cmd) {
         ProtocolAdapter.StreamHandle h = streamHandle;

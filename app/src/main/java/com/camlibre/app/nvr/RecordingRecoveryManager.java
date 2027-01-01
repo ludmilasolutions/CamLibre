@@ -94,35 +94,53 @@ public final class RecordingRecoveryManager {
         return new RecoveryCandidate(file, RecoveryClassification.CORRUPT, len, check.reason);
     }
 
+    public RecoveryReport scanAndRecover(File tempDir, File destinationDir) {
+        return scanAndRecover(tempDir, destinationDir, java.util.Collections.emptySet());
+    }
+
     /**
-     * Scans tempDir for orphan/incomplete recordings, recovers valid MP4 files via copy-and-verify
-     * into destinationDir (preserving original until confirmed), and reconciles the SQLite index.
+     * Scans tempDir (and orphan .publishing files in destinationDir) for interrupted recordings,
+     * strictly skipping any file in {@code activeFilePaths} currently being written by a live session.
      * NEVER deletes corrupt/unrecoverable files automatically!
      */
-    public RecoveryReport scanAndRecover(File tempDir, File destinationDir) {
+    public RecoveryReport scanAndRecover(File tempDir, File destinationDir,
+                                         java.util.Set<String> activeFilePaths) {
         List<RecoveryCandidate> found = new ArrayList<>();
         int recovered = 0;
         int unrecoverable = 0;
+        java.util.Set<String> activeSet = activeFilePaths != null
+                ? activeFilePaths : java.util.Collections.emptySet();
 
-        if (tempDir != null && tempDir.exists() && tempDir.isDirectory()) {
-            File[] files = tempDir.listFiles();
-            if (files != null) {
-                for (File f : files) {
-                    if (!f.isFile()) continue;
-                    if (!f.getName().startsWith("CamLibre_")) continue;
-                    RecoveryCandidate cand = inspectFile(f);
-                    found.add(cand);
+        File[] dirsToScan = (destinationDir != null && !destinationDir.equals(tempDir))
+                ? new File[]{tempDir, destinationDir}
+                : new File[]{tempDir};
 
-                    if ((cand.classification == RecoveryClassification.RECOVERABLE
-                            || cand.classification == RecoveryClassification.VALID)
-                            && destinationDir != null) {
-                        if (recoverValidFileSafely(f, destinationDir)) {
-                            recovered++;
-                        }
-                    } else if (cand.classification == RecoveryClassification.CORRUPT
-                            || cand.classification == RecoveryClassification.PARTIALLY_RECOVERABLE) {
-                        unrecoverable++;
+        for (int d = 0; d < dirsToScan.length; d++) {
+            File scanDir = dirsToScan[d];
+            boolean onlyPublishing = (d == 1);
+            if (scanDir == null || !scanDir.exists() || !scanDir.isDirectory()) continue;
+            File[] files = scanDir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (!f.isFile()) continue;
+                String name = f.getName();
+                if (!name.startsWith("CamLibre_")) continue;
+                if (onlyPublishing && !name.endsWith(".publishing")) continue;
+                // NEVER touch a segment currently being written by an active recording session!
+                if (activeSet.contains(f.getAbsolutePath())) continue;
+
+                RecoveryCandidate cand = inspectFile(f);
+                found.add(cand);
+
+                if ((cand.classification == RecoveryClassification.RECOVERABLE
+                        || cand.classification == RecoveryClassification.VALID)
+                        && destinationDir != null) {
+                    if (recoverValidFileSafely(f, destinationDir)) {
+                        recovered++;
                     }
+                } else if (cand.classification == RecoveryClassification.CORRUPT
+                        || cand.classification == RecoveryClassification.PARTIALLY_RECOVERABLE) {
+                    unrecoverable++;
                 }
             }
         }

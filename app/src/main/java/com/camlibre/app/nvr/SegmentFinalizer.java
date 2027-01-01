@@ -99,9 +99,9 @@ public final class SegmentFinalizer {
                         "CORRUPT", "Archivo temporal vacío o inexistente");
             }
 
-            // Step 5-7: Validate ISO-BMFF MP4 structure (ftyp + moov + mdat)
+            // Step 5-7: Validate MP4 structure + Android MediaExtractor tracks/samples when available
             fireHook(Stage.VALIDATE_MP4);
-            Mp4IntegrityChecker.ValidationResult check = Mp4IntegrityChecker.validateMp4(tempFile);
+            Mp4IntegrityChecker.ValidationResult check = Mp4IntegrityChecker.validateDeepAndroidMedia(tempFile);
             if (!check.valid) {
                 // Preserve temp file as RECOVERABLE if it contains ftyp/mdat payload
                 boolean recoverable = check.hasFtyp && check.hasMdat && check.fileSize > 64;
@@ -114,37 +114,49 @@ public final class SegmentFinalizer {
                         record.integrityStatus, check.reason + " (archivo temporal preservado)");
             }
 
-            // Step 8: Atomic publication (rename when same filesystem, else copy+verify)
+            // Step 8: Atomic publication (never overwrite an existing valid destination file!)
             fireHook(Stage.PUBLISH_FILE);
             File parent = destinationFile.getParentFile();
             if (parent != null && !parent.exists() && !parent.mkdirs()) {
                 throw new IOException("No se pudo crear carpeta destino: " + parent.getAbsolutePath());
             }
+            File finalDest = destinationFile;
+            if (!tempFile.equals(finalDest) && finalDest.exists()) {
+                String base = finalDest.getName();
+                String unique = base.endsWith(".mp4")
+                        ? base.substring(0, base.length() - 4) + "_" + System.nanoTime() + ".mp4"
+                        : base + "_" + System.nanoTime();
+                finalDest = new File(parent, unique);
+            }
 
             boolean publishedViaRename = false;
-            if (tempFile.equals(destinationFile)) {
+            if (tempFile.equals(finalDest)) {
                 publishedViaRename = true;
             } else {
                 // Copy into staging .publishing file first so partial files never appear valid
-                File staging = new File(parent, destinationFile.getName() + ".publishing");
+                File staging = new File(parent, finalDest.getName() + ".publishing");
                 copyFile(tempFile, staging);
-                Mp4IntegrityChecker.ValidationResult destCheck = Mp4IntegrityChecker.validateMp4(staging);
+                Mp4IntegrityChecker.ValidationResult destCheck = Mp4IntegrityChecker.validateDeepAndroidMedia(staging);
                 if (!destCheck.valid || staging.length() != tempFile.length()) {
                     staging.delete();
                     throw new IOException("Verificación post-copia fallida; temporal preservado");
                 }
-                if (!staging.renameTo(destinationFile)) {
+                if (!staging.renameTo(finalDest)) {
                     staging.delete();
                     throw new IOException("No se pudo publicar atómicamente el segmento");
                 }
             }
 
-            // Step 9 & 10: Update index & confirm availability
+            // Step 9 & 10: Update index & confirm availability (errors propagate; temp never deleted if index fails!)
             fireHook(Stage.UPDATE_INDEX);
             record.state = RecordingState.COMPLETED;
-            record.integrityStatus = "VALID";
-            record.filePath = destinationFile.getAbsolutePath();
-            record.sizeBytes = destinationFile.length();
+            record.integrityStatus = (check.level == Mp4IntegrityChecker.IntegrityLevel.TRACK_AND_SAMPLE_VERIFIED)
+                    ? "TRACK_VERIFIED" : "VALID";
+            record.filePath = finalDest.getAbsolutePath();
+            record.sizeBytes = finalDest.length();
+            if (check.width > 0 && check.height > 0) {
+                record.resolution = check.width + "x" + check.height;
+            }
             if (record.endMs <= record.startMs) {
                 record.endMs = System.currentTimeMillis();
             }
@@ -155,12 +167,12 @@ public final class SegmentFinalizer {
 
             // Step 11: Delete temp ONLY AFTER publication & index commit succeeded
             fireHook(Stage.CLEANUP_TEMP);
-            if (!publishedViaRename && !tempFile.equals(destinationFile) && tempFile.exists()) {
+            if (!publishedViaRename && !tempFile.equals(finalDest) && tempFile.exists()) {
                 tempFile.delete();
             }
 
-            return new FinalizeResult(RecordingState.COMPLETED, true, destinationFile, null,
-                    "VALID", "Segmento finalizado y verificado correctamente");
+            return new FinalizeResult(RecordingState.COMPLETED, true, finalDest, null,
+                    record.integrityStatus, "Segmento finalizado y verificado (" + check.level.name() + ")");
         } catch (Throwable t) {
             // Preserve temp file unconditionally on ANY failure!
             boolean hasPayload = tempFile.exists() && tempFile.length() > 64;
