@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# CamLibre Zero-Cost Android Runtime Validation Script (Fase B — Mission 04 v1.4.0)
+# CamLibre Zero-Cost Android Runtime Validation Script (Mission 07 — v2.0.0 RC)
 # Runs real installation/upgrade, SQLite/NVR checks, Foreground Service & Storage checks,
 # orientation + background/resume tests, logcat crash verification, dumpsys meminfo,
 # and real PNG screenshots whenever an authorized Android device or KVM emulator is attached via ADB.
 
-APK_PATH="${1:-build/apk/CamLibre-v1.4.0-debug.apk}"
-OUT_DIR="${2:-docs/screenshots/mission-04}"
+APK_PATH="${1:-build/apk/CamLibre-v2.0.0-debug.apk}"
+OUT_DIR="${2:-docs/screenshots/mission-07}"
 ADB="${ANDROID_HOME:-/opt/android-sdk}/platform-tools/adb"
 
 if [[ ! -x "$ADB" ]]; then
@@ -24,7 +24,7 @@ if [[ -z "$DEVICES" ]]; then
 fi
 
 DEVICE=$(echo "$DEVICES" | head -n1)
-echo "=== Validación Android Runtime (v1.4.0 NVR) en dispositivo: $DEVICE ==="
+echo "=== Validación Android Runtime (v2.0.0 RC) en dispositivo: $DEVICE ==="
 echo "Modelo:  $("$ADB" -s "$DEVICE" shell getprop ro.product.model | tr -d '\r')"
 echo "Android: $("$ADB" -s "$DEVICE" shell getprop ro.build.version.release | tr -d '\r') (API $("$ADB" -s "$DEVICE" shell getprop ro.build.version.sdk | tr -d '\r'))"
 
